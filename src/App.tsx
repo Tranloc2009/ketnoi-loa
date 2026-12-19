@@ -431,7 +431,22 @@ export default function App() {
       }
     });
     if (typeof window !== 'undefined' && window.location.search.includes('native=1')) {
-      void probeWindowsNativeEngine().then(setNativeStatus);
+      let cancelled = false;
+      void (async () => {
+        for (let attempt = 0; attempt < 3 && !cancelled; attempt++) {
+          const status = await probeWindowsNativeEngine(DEFAULT_NATIVE_LOOPBACK_URL, 3500);
+          if (cancelled) return;
+          if (status.connected || attempt === 2) {
+            setNativeStatus(prev => prev.connected ? prev : status);
+            return;
+          }
+          await new Promise(resolve => window.setTimeout(resolve, 400));
+        }
+      })();
+      return () => {
+        cancelled = true;
+        engineRef.current?.dispose();
+      };
     }
 
     return () => {
