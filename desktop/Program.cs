@@ -20,7 +20,7 @@ namespace SyncBeat.Desktop;
 internal static class Program
 {
     internal const string UiUrl = "http://127.0.0.1:3000/?native=1";
-    internal const string ExpectedNativeVersion = "2.1.1";
+    internal const string ExpectedNativeVersion = "2.2.0";
     internal const string NativeHealthUrl = "http://127.0.0.1:48731/api/health";
 
     [STAThread]

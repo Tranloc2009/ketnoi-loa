@@ -105,6 +105,25 @@ public sealed class InMemoryAudioSink : IAudioOutputSink
     public void Dispose() => Stop();
 }
 
+// Estimate clock mismatch from frame consumption versus the shared 48 kHz
+// producer. Average over packet jitter, then correct slowly without pitch jumps.
+public sealed class BufferClockController
+{
+    public const int Target = 4800;
+    private double _smoothed, _integral, _ppm;
+    public void Reset() { _smoothed = _integral = _ppm = 0; }
+    public double Step(double queuedFrames, double seconds)
+    {
+        double dt = Math.Clamp(seconds, 0.001, 0.15);
+        double error = Math.Clamp(queuedFrames - Target, -2400, 2400);
+        _smoothed += (error - _smoothed) * (1 - Math.Exp(-dt / 0.8));
+        _integral = Math.Clamp(_integral + _smoothed * dt * 0.18, -450, 450);
+        double demand = Math.Clamp(3.5 * _smoothed + _integral, -500, 500);
+        _ppm += Math.Clamp(demand - _ppm, -dt * 150, dt * 150);
+        return _ppm;
+    }
+}
+
 /// <summary>
 /// Independent per-speaker DSP + buffering branch:
 ///   Master PCM (48 kHz) -> SPSC RingBuffer -> Resample to branch SR (with optional drift ppm)
@@ -116,6 +135,8 @@ public sealed class SpeakerBranchProcessor : IDisposable
     private readonly SpscRingBuffer _ring;
     private double _readPhase;
     private bool _primed;
+    private readonly BufferClockController _clock = new();
+    private long _starvedSamples;
     private int _resetRequested;
     private readonly ParametricEqProcessor _speakerEq;
     private readonly SmoothDelayLine _delayLine;
@@ -285,15 +306,24 @@ public sealed class SpeakerBranchProcessor : IDisposable
         {
             _readPhase = 0;
             _primed = false;
+            _clock.Reset();
             _delayLine.Clear();
         }
 
         bool hardware = _sink is WasapiSpeakerSink;
-        // Real render clocks differ slightly. Maintain a modest queue to absorb jitter.
         if (hardware)
         {
-            double targetFrames = MasterTimeline.MasterSampleRate * 0.10;
-            driftPpm = Math.Clamp((_ring.AvailableFrames - targetFrames) * 0.25, -500, 500);
+            int queued = _ring.AvailableFrames;
+            double dt = (double)outFrames / SampleRate;
+            // Hard re-anchor only after a stall, never chase a single packet.
+            if (queued > BufferClockController.Target + 4800 && outFrames * 48000.0 / SampleRate < 4700)
+            {
+                _ring.Consume((queued - BufferClockController.Target) * 2);
+                _readPhase = 0;
+                _clock.Reset();
+                queued = _ring.AvailableFrames;
+            }
+            driftPpm = _primed ? _clock.Step(queued - dt * 24000.0, dt) : 0;
             Volatile.Write(ref _driftPpm, driftPpm);
         }
         double ratio = ((double)MasterTimeline.MasterSampleRate / SampleRate) * (1.0 + driftPpm * 1e-6);
@@ -301,7 +331,9 @@ public sealed class SpeakerBranchProcessor : IDisposable
                                     (int)Math.Floor(_readPhase + outFrames * ratio));
         if (hardware && (!_primed || _ring.AvailableFrames < neededFrames))
         {
-            _primed = _ring.AvailableFrames >= Math.Max(neededFrames, 4800);
+            if (_primed) Interlocked.Add(ref _starvedSamples, destinationInterleavedStereo.Length);
+            _clock.Reset();
+            _primed = _ring.AvailableFrames >= Math.Max(neededFrames, BufferClockController.Target);
         }
 
         if (hardware && !_primed)
@@ -327,13 +359,15 @@ public sealed class SpeakerBranchProcessor : IDisposable
                 double phase = _readPhase;
                 for (int i = 0; i < outFrames; i++)
                 {
+                    phase = _readPhase + i * ratio;
                     int frame = (int)phase;
                     float frac = (float)(phase - frame);
                     int j = frame * 2;
                     destinationInterleavedStereo[i * 2] = input[j] + (input[j + 2] - input[j]) * frac;
                     destinationInterleavedStereo[i * 2 + 1] = input[j + 1] + (input[j + 3] - input[j + 1]) * frac;
-                    phase += ratio;
+
                 }
+                phase = _readPhase + outFrames * ratio;
                 int consumed = (int)phase;
                 _ring.Consume(consumed * 2);
                 _readPhase = phase - consumed;
@@ -409,7 +443,7 @@ public sealed class SpeakerBranchProcessor : IDisposable
             RendererReady: _sink.IsRunning,
             HasSignal: _hasSignal,
             SubmittedFrames: _sink.SubmittedFrames,
-            UnderrunSamples: _ring.UnderrunSamples,
+            UnderrunSamples: _ring.UnderrunSamples + Interlocked.Read(ref _starvedSamples),
             OverrunSamples: _ring.OverrunSamples,
             BufferFillMs: Math.Round(_ring.FillMs(MasterTimeline.MasterSampleRate), 1),
             AppliedDelayMs: Math.Round(_delayLine.TargetDelayMs, 1),

@@ -766,7 +766,7 @@ public sealed class TestSignalSource : IDisposable
         _fanOut.ResetForNewSource();
         _cts = new CancellationTokenSource();
         var token = _cts.Token;
-        _label = $"Sine {frequencyHz:F0} Hz (48 kHz PCM)";
+        _label = frequencyHz == 0 ? "Ear calibration" : $"Sine {frequencyHz:F0} Hz (48 kHz PCM)";
         _state = NativeSourceState.FILE_PLAYING;
 
         _task = Task.Factory.StartNew(() =>
@@ -786,6 +786,13 @@ public sealed class TestSignalSource : IDisposable
                 for (int i = 0; i < frames; i++)
                 {
                     float s = (float)(Math.Sin(phase) * amplitude);
+                    // Zero Hz selects quiet, short clicks on the shared timeline.
+                    if (frequencyHz == 0)
+                    {
+                        long n = (sent + i) % 38400;
+                        s = n < 1440 ? (float)(0.18 * Math.Sin(2 * Math.PI * 960 * n / sr)
+                            * Math.Exp(-n / 260.0) * Math.Min(1, n / 24.0)) : 0;
+                    }
                     buf[i * 2] = s;
                     buf[i * 2 + 1] = s;
                     phase += phaseInc;

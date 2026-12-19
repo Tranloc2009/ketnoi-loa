@@ -73,6 +73,7 @@ import { SyncBeatWebAudioEngine } from './audio/webAudioEngine';
 import {
   DEFAULT_NATIVE_LOOPBACK_URL,
   attachNativeOutput,
+  controlNativePlayback,
   deriveTruthfulSpeakerStatus,
   detachNativeOutput,
   fetchNativeDevices,
@@ -122,6 +123,96 @@ function hydrateSpeakers(
     liveLevel: 0,
   }));
   return applyStageLayoutToSpeakers(hydrated);
+}
+
+function EarSync({ pair, diagnostics, ensure, onFinish, onManual, url, muted }: {
+  pair: SpeakerConfig[];
+  diagnostics: NativeDiagnosticsSnapshot | null;
+  ensure: () => Promise<boolean>;
+  onFinish: (result?: SpeakerConfig[]) => void;
+  onManual: () => void;
+  url: string;
+  muted: boolean;
+}) {
+  const [first, second] = pair;
+  const [offset, setOffset] = useState(() => Math.max(-300, Math.min(300, Math.round(
+    first.manualDelayMs + first.compensationDelayMs - second.manualDelayMs - second.compensationDelayMs))));
+  const [step, setStep] = useState(100);
+  const [busy, setBusy] = useState(false);
+  const [last, setLast] = useState<number | null>(null);
+  const [error, setError] = useState('');
+  const [previewed, setPreviewed] = useState(false);
+  const [a,b] = [Math.max(-300, offset-step),Math.min(300,offset+step)];
+  const config = (ms: number) => pair.map((sp,i) => ({ ...sp,
+    compensationDelayMs: 0, measuredLatencyMs: null,
+    manualDelayMs: Math.max(0, i === 0 ? ms : -ms) }));
+  const send = async (list: SpeakerConfig[]) => {
+    const ok = await Promise.all(list.map(sp => updateNativeOutput(sp,url)));
+    if (!ok.every(Boolean)) throw new Error('Mất kết nối loa. Kiểm tra lại Bluetooth.');
+  };
+  const audition = async (ms: number) => {
+    if (busy) return;
+    setBusy(true); setError('');
+    try {
+      if (muted || pair.some(s => s.muted || !s.volume)) throw new Error('Bật tiếng và kiểm tra âm lượng của cả hai loa trước.');
+      if (!await ensure()) throw new Error('Cần hai loa Windows đang kết nối.');
+      setPreviewed(true);
+      await send(config(ms));
+      const result = await selectNativeSource({kind:'test-tone',frequencyHz:0,durationSec:3.1},url);
+      if (!result.ok) throw new Error(result.error || 'Không phát được nhịp.');
+      setLast(ms);
+      await new Promise(resolve => window.setTimeout(resolve,3500));
+    } catch (err) { setError(String(err)); }
+    finally { setBusy(false); }
+  };
+  const finish = async (save: boolean, manual = false) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (previewed) await controlNativePlayback('stop',undefined,url);
+      if (save && !await ensure()) throw new Error('Không thể mở cả hai loa.');
+      if (save || previewed) await send(save ? config(offset) : pair);
+      if (manual) onManual(); else onFinish(save ? config(offset) : undefined);
+    } catch (err) {
+      if (!save) { onFinish(); return; }
+      setError(String(err));
+    } finally { setBusy(false); }
+  };
+  const choose = (value: number) => {
+    setOffset(value); setStep(Math.max(1,Math.round(step/2))); setLast(null);
+  };
+  const btn='rounded-xl px-3 py-2 bg-white/10 hover:bg-white/15 disabled:opacity-40 text-sm';
+  return <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-3">
+    <section role="dialog" aria-modal="true" aria-label="Đồng bộ bằng tai" className="max-h-[92vh] overflow-auto w-full max-w-lg bg-[#16191f] text-white rounded-3xl p-5 shadow-2xl space-y-4">
+      <div className="flex justify-between items-center"><h2 className="text-xl font-semibold">Đồng bộ bằng tai</h2>
+        <button disabled={busy} className={btn} onClick={()=>void finish(false)}>Hủy</button></div>
+      <p className="text-sm text-white/75">Auto Sync cân bằng bộ đệm và bù trôi liên tục. Ngồi tại vị trí nghe, giảm âm lượng rồi thử A và B. Chọn bản nghe như một tiếng gõ duy nhất.</p>
+      {pair.map((sp,i)=>{
+        const branch=diagnostics?.branches.find(x=>x.endpointId===sp.endpointId);
+        return <div key={sp.id} className="flex justify-between items-center text-sm gap-2">
+          <div>{sp.customName || sp.name}<div className="text-xs text-white/60">{branch?.rendererReady ? 'Bộ đệm '+branch.bufferFillMs+' ms · Bù trôi '+branch.driftPpm+' ppm' : 'Chờ mở loa'}</div></div>
+          <strong className="text-[#f2ab51] whitespace-nowrap">+{Math.max(0,i===0?offset:-offset)} ms</strong></div>;
+      })}
+      <div className="grid grid-cols-2 gap-2">
+        {[a,b].map((ms,i)=><div key={i} className="grid gap-2">
+          <button disabled={busy} className={btn} onClick={()=>void audition(ms)}>Nghe {i?'B':'A'} · {ms>0?'+':''}{ms} ms</button>
+          <button disabled={busy} className={btn} onClick={()=>choose(ms)}>Chọn {i?'B':'A'}</button>
+        </div>)}
+      </div>
+      <p className="text-xs text-white/70">{busy?'Đang xử lý…':last!==null?'Vừa nghe '+last+' ms':'Bước so sánh ±'+step+' ms'} · Số dương làm trễ loa trên, số âm làm trễ loa dưới.</p>
+      <input aria-label="Bù trễ tương đối" type="range" min="-300" max="300" step="1" value={offset} disabled={busy} onChange={e=>setOffset(Number(e.currentTarget.value))} className="w-full accent-[#E89A3C]"/>
+      <div className="flex gap-2 justify-center">
+        <button className={btn} disabled={busy} onClick={()=>setOffset(Math.max(-300,offset-1))}>−1 ms</button>
+        <button className={btn} disabled={busy} onClick={()=>void audition(offset)}>Nghe mức đang chọn</button>
+        <button className={btn} disabled={busy} onClick={()=>setOffset(Math.min(300,offset+1))}>+1 ms</button>
+      </div>
+      {error && <p role="alert" className="text-red-300 text-sm">{error}</p>}
+      <div className="flex justify-between gap-2">
+        <button disabled={busy} className={btn} onClick={()=>void finish(false,true)}>Chỉnh thủ công</button>
+        <button disabled={busy} className="px-4 py-2 rounded-xl bg-[#E89A3C] text-black font-semibold disabled:opacity-40" onClick={()=>void finish(true)}>Lưu cho cặp loa</button>
+      </div>
+    </section>
+  </div>;
 }
 
 export default function App() {
@@ -192,6 +283,7 @@ export default function App() {
   // UI overlays & UX
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [addSpeakerOpen, setAddSpeakerOpen] = useState(false);
+  const [earOpen, setEarOpen] = useState(false);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -487,7 +579,18 @@ export default function App() {
       } else failed.push(sp.name + (result.error ? ': ' + result.error : ''));
     }
     if (failed.length) showToast('Không mở được: ' + failed.join(', '));
-    return ready > 0 && failed.length === 0;
+    if (failed.length || !ready) return false;
+    // Avoid playing to leftover endpoints from a different profile or test run.
+    if (!onlyEndpointId) {
+      const stale = snapshot?.branches.filter(b => !targets.some(sp => sp.endpointId === b.endpointId)) ?? [];
+      for (const old of stale) {
+        if (!await detachNativeOutput(old.endpointId, nativeStatus.url)) {
+          showToast('Không gỡ được đầu ra cũ. Hãy kiểm tra lại danh sách loa.');
+          return false;
+        }
+      }
+    }
+    return true;
   }, [speakers, nativeStatus.url, resolvedSpeakerEqById, showToast]);
 
   const prepareNativePlayback = useCallback(async () => {
@@ -519,6 +622,14 @@ export default function App() {
     }
   }, [nativeStatus.connected, nativeStatus.url, speakers, ensureNativeOutputs, showToast]);
 
+  // Keep the master transport alive during pauses and ordinary source changes.
+  // The worklet sends silent frames until the next source starts.
+  useEffect(() => {
+    if (isPlaying || captureState.active) return;
+    const idle = window.setTimeout(() => engineRef.current?.disconnectNativePcm(), 60000);
+    return () => window.clearTimeout(idle);
+  }, [isPlaying,captureState.active]);
+
   // Select & decode a track from library
   const loadTrackAndPlay = useCallback(
     async (trackId: string, autoPlay: boolean) => {
@@ -527,6 +638,8 @@ export default function App() {
       if (!engine || !track) return;
 
       engine.stopBrowserCapture();
+      engine.pauseBuffer();
+      setIsPlaying(false);
       setCaptureState((prev) => ({ ...prev, active: false, signalDetected: false }));
       setSourceMode('flac');
       if (autoPlay && !(await prepareNativePlayback())) return;
@@ -604,7 +717,6 @@ export default function App() {
       }
     });
     engine.setOnCaptureEnded(() => {
-      engine.disconnectNativePcm();
       setCaptureState((prev) => ({
         ...prev,
         active: false,
@@ -769,11 +881,10 @@ export default function App() {
     [showToast, nativeStatus.connected, prepareNativePlayback],
   );
 
-  // YouTube Browser Capture start/stop (prefers Windows Native Process Loopback when connected)
+  // Capture the selected browser tab and route it to the same PCM bus as FLAC.
   const handleToggleBrowserCapture = useCallback(async () => {
     const engine = engineRef.current!;
     if (captureState.active) {
-      engine.disconnectNativePcm();
       engine.stopBrowserCapture();
       setCaptureState((prev) => ({
         ...prev,
@@ -839,13 +950,12 @@ export default function App() {
 
     if (isPlaying) {
       engine.pauseBuffer();
-      engine.disconnectNativePcm();
       setIsPlaying(false);
       return;
     }
 
-    if (!(await prepareNativePlayback())) return;
     if (engine.hasLoadedBuffer()) {
+      if (!(await prepareNativePlayback())) return;
       engine.playBuffer(positionSec);
       setOutputFormat(engine.getOutputFormatInfo());
       setIsPlaying(true);
@@ -864,6 +974,11 @@ export default function App() {
     handleLoadReferenceTrack,
     prepareNativePlayback,
   ]);
+
+  const forgetEarPair = useCallback(() => {
+    const ids = speakers.filter(sp=>sp.sourceNamespace==='win' && !sp.isDemo).map(sp=>sp.endpointId).sort();
+    if (ids.length===2) try {localStorage.removeItem('syncbeat:ear:v1:'+JSON.stringify(ids));} catch {}
+  }, [speakers]);
 
   // Speaker CRUD & real DSP updates
   const handleAddEndpoint = useCallback(
@@ -976,6 +1091,7 @@ export default function App() {
 
   const handleAdjustDelay = useCallback(
     (speakerId: string, deltaMs: number) => {
+      forgetEarPair();
       setSpeakers((prev) =>
         prev.map((sp) => {
           if (sp.id !== speakerId) return sp;
@@ -988,11 +1104,12 @@ export default function App() {
       );
       setSyncQuality((q) => (q === 'calibrated' ? 'calibrated' : 'unverified'));
     },
-    [nativeStatus.connected, nativeStatus.url],
+    [forgetEarPair, nativeStatus.connected, nativeStatus.url],
   );
 
   const handleSetManualDelay = useCallback(
     (speakerId: string, delayMs: number) => {
+      forgetEarPair();
       setSpeakers((prev) =>
         prev.map((sp) => {
           if (sp.id !== speakerId) return sp;
@@ -1005,11 +1122,12 @@ export default function App() {
       );
       setSyncQuality((q) => (q === 'calibrated' ? 'calibrated' : 'unverified'));
     },
-    [nativeStatus.connected, nativeStatus.url],
+    [forgetEarPair, nativeStatus.connected, nativeStatus.url],
   );
 
   const handleResetDelay = useCallback(
     (speakerId: string) => {
+      forgetEarPair();
       setSpeakers((prev) =>
         prev.map((sp) => {
           if (sp.id !== speakerId) return sp;
@@ -1021,11 +1139,12 @@ export default function App() {
         }),
       );
     },
-    [nativeStatus.connected, nativeStatus.url],
+    [forgetEarPair, nativeStatus.connected, nativeStatus.url],
   );
 
   const handleResetAllDelays = useCallback(() => {
-    setSpeakers((prev) =>
+    forgetEarPair();
+      setSpeakers((prev) =>
       prev.map((sp) => {
         const next = {
           ...sp,
@@ -1042,7 +1161,7 @@ export default function App() {
     setSyncQuality('uncalibrated');
     setLastCalibratedAt(null);
     showToast('Đã đặt lại độ trễ tất cả loa về 0 ms.');
-  }, [nativeStatus.connected, nativeStatus.url, showToast]);
+  }, [forgetEarPair, nativeStatus.connected, nativeStatus.url, showToast]);
 
   const handleRemoveSpeaker = useCallback(
     (speakerId: string) => {
@@ -1257,6 +1376,39 @@ export default function App() {
     if (e.dataTransfer.files?.length > 0) {
       void handleImportFileList(e.dataTransfer.files);
     }
+  };
+
+  const pair = speakers.filter(sp => sp.sourceNamespace === 'win' && !sp.isDemo);
+  const pairKey = pair.length === 2 ? 'syncbeat:ear:v1:'+JSON.stringify(pair.map(sp=>sp.endpointId).sort()) : '';
+  const activePairKey = useRef('');
+  useEffect(() => {
+    if (!pairKey || !nativeStatus.connected) { activePairKey.current = ''; return; }
+    if (activePairKey.current === pairKey) return;
+    activePairKey.current = pairKey;
+    try {
+      const raw = localStorage.getItem(pairKey);
+      if (!raw) return;
+      const saved = JSON.parse(raw) as Record<string, number>;
+      if (!pair.every(sp=>Number.isFinite(saved[sp.endpointId]) && saved[sp.endpointId]>=0 && saved[sp.endpointId]<=300)) return;
+      const restored = pair.map(sp=>({...sp,manualDelayMs:saved[sp.endpointId], compensationDelayMs:0, measuredLatencyMs:null}));
+      setSpeakers(prev=>prev.map(sp=>restored.find(r=>r.id===sp.id) ?? sp));
+      for (const sp of restored) void updateNativeOutput(sp,nativeStatus.url);
+    } catch { /* fall back to the regular saved speaker settings */ }
+  },[pairKey,nativeStatus.connected,nativeStatus.url]);
+  const openSync = () => {
+    if (!nativeStatus.connected || pair.length !== 2) { setSyncModalOpen(true); return; }
+    if (captureState.active || isPlaying) {
+      if (captureState.active) {
+        engineRef.current?.stopBrowserCapture();
+        setCaptureState(prev=>({...prev,active:false,signalDetected:false,sourceLabel:null}));
+      } else {
+        const pos = engineRef.current?.pauseBuffer();
+        if (pos !== undefined) setPositionSec(pos);
+      }
+      setIsPlaying(false);
+    }
+    engineRef.current?.disconnectNativePcm();
+    setEarOpen(true);
   };
 
   const selectedSpeaker = useMemo(
@@ -1537,7 +1689,7 @@ export default function App() {
                 type="button"
                 role="tab"
                 aria-selected={sourceMode === 'youtube'}
-                onClick={() => { if (sourceMode === 'flac' && isPlaying) { engineRef.current?.pauseBuffer(); engineRef.current?.disconnectNativePcm(); setIsPlaying(false); } setSourceMode('youtube'); }}
+                onClick={() => { if (sourceMode === 'flac' && isPlaying) { engineRef.current?.pauseBuffer(); setIsPlaying(false); } setSourceMode('youtube'); }}
                 className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
                   sourceMode === 'youtube'
                     ? 'bg-[#E89A3C] text-[#0B0D10]'
@@ -1784,7 +1936,7 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => setSyncModalOpen(true)}
+                onClick={openSync}
                 className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   isLightTheme
                     ? 'bg-black/7 hover:bg-black/13 text-[#14171D]'
@@ -1883,6 +2035,23 @@ export default function App() {
         onAddDemoSet={handleAddDemoSet}
       />
 
+      {earOpen && pair.length === 2 && <EarSync pair={pair} diagnostics={nativeDiagnostics}
+        url={nativeStatus.url} ensure={ensureNativeOutputs} muted={masterMuted || !masterVolume}
+        onManual={()=>{ setEarOpen(false); setSyncModalOpen(true); }}
+        onFinish={(result)=>{
+          if (result) {
+            try { localStorage.setItem(pairKey,JSON.stringify(Object.fromEntries(result.map(sp=>[sp.endpointId,sp.manualDelayMs])))); }
+            catch { showToast('Trình duyệt không thể lưu cặp loa lâu dài.'); }
+            setSpeakers(prev=>prev.map(sp=>{
+              const saved=result.find(x=>x.endpointId===sp.endpointId);
+              return saved ? {...sp,manualDelayMs:saved.manualDelayMs,compensationDelayMs:0,measuredLatencyMs:null} : sp;
+            }));
+            setSyncQuality('unverified');
+            setLastCalibratedAt(null);
+            showToast('Đã lưu độ trễ theo loa cho cả YouTube và FLAC.');
+          }
+          setEarOpen(false);
+        }}/>}
       <SyncModal
         open={syncModalOpen}
         onClose={() => setSyncModalOpen(false)}

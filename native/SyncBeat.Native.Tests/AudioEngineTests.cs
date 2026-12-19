@@ -4,6 +4,27 @@ namespace SyncBeat.Native.Tests;
 
 public class AudioEngineTests
 {
+    [Theory]
+    [InlineData(48000, 175.0)]
+    [InlineData(44100, -130.0)]
+    public void SmartSync_TracksClockOverThirtyMinutes(int rate, double clockError)
+    {
+        var ctl = new BufferClockController();
+        double fill = 4800, dt = Math.Round(rate * 0.01) / rate;
+        double ppm = 0;
+        for (int i = 0; i < 180000; i++)
+        {
+            double jitter = Math.Sin(i * 2.95) * 490;
+            ppm = ctl.Step(fill + jitter, dt);
+            Assert.InRange(ppm, -500.0, 500.0);
+            fill += 48000 * dt * (clockError - ppm) * 1e-6;
+            if (i > 12000) Assert.InRange(fill, 4752.0, 4848.0);
+        }
+        Assert.InRange(ppm, clockError - 20, clockError + 20);
+        ctl.Reset();
+        Assert.Equal(0.0, ctl.Step(4800, dt));
+    }
+
     [Fact]
     public void ReconnectOnlyReplacesFailedOutputAndPreservesOtherOutput()
     {

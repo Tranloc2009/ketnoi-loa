@@ -48,7 +48,7 @@ jobs:
             for ($i = 0; $i -lt 40; $i++) {
               try { $health = Invoke-RestMethod "$api/api/health" -TimeoutSec 1; break } catch { Start-Sleep -Milliseconds 250 }
             }
-            if ($health.version -ne '2.1.1') { throw 'Native health/version failed' }
+            if ($health.version -ne '2.2.0') { throw 'Native health/version failed' }
             $session = Invoke-RestMethod "$api/api/session/bootstrap" -Method Post -Headers @{ Origin = $origin } -ContentType 'application/json' -Body '{}'
             if (-not $session.ok) { throw 'Session bootstrap failed' }
             $socket.Options.SetRequestHeader('Origin', $origin)
@@ -90,7 +90,7 @@ jobs:
         shell: pwsh
         run: |
           @'
-          SYNCBEAT 3D - MULTI-SPEAKER FIX v2.1.1 (WIN-X64)
+          SYNCBEAT 3D - SMART SYNC v2.2.0 (WIN-X64)
           ====================================
           1. Extract the entire ZIP to a normal folder (do not run inside ZIP).
           2. Double click SYNCBEAT-3D-Test.exe.
@@ -108,13 +108,13 @@ jobs:
           - This test build is NOT a signed Windows installer.
           - FLAC is decoded to 48 kHz stereo PCM; native lossless bit-perfect mode is not claimed.
           - Multi-speaker Bluetooth and process capture require real hardware verification.
-          - Tab capture needs Chrome/Edge and user permission. Physical speaker latency must be calibrated manually.
+          - Tab capture needs Chrome/Edge and user permission. Use Dong bo > A/B to tune by ear. Buffer correction runs continuously.
           - Local audio services only bind to 127.0.0.1.
           '@ | Set-Content -Path 'preview-package/READ_ME_FIRST.txt' -Encoding utf8
       - name: Upload Windows portable ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: SYNCBEAT-3D-Windows-Reconnect-Fix
+          name: SYNCBEAT-3D-Windows-SmartSync-2.2.0
           path: preview-package/
           if-no-files-found: error
           retention-days: 14
