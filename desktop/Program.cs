@@ -19,8 +19,8 @@ namespace SyncBeat.Desktop;
 /// </summary>
 internal static class Program
 {
-    internal const string UiUrl = "http://127.0.0.1:3000/?native=1&ui=ear-ab1";
-    internal const string ExpectedNativeVersion = "2.2.0";
+    internal const string UiUrl = "http://127.0.0.1:3000/?native=1&ui=phone23";
+    internal const string ExpectedNativeVersion = "2.3.0";
     internal const string NativeHealthUrl = "http://127.0.0.1:48731/api/health";
 
     [STAThread]
@@ -108,6 +108,7 @@ internal sealed class SyncBeatTrayContext : ApplicationContext
             builder.WebHost.UseUrls("http://127.0.0.1:3000");
 
             var host = builder.Build();
+            PhoneLink.Map(host);
             host.UseDefaultFiles();
             host.UseStaticFiles();
             host.MapFallbackToFile("index.html");
@@ -300,4 +301,3 @@ internal static class BrowserAppWindow
         }
     }
 }
-

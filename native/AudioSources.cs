@@ -766,7 +766,8 @@ public sealed class TestSignalSource : IDisposable
         _fanOut.ResetForNewSource();
         _cts = new CancellationTokenSource();
         var token = _cts.Token;
-        _label = frequencyHz == 0 ? "Ear calibration" : $"Sine {frequencyHz:F0} Hz (48 kHz PCM)";
+        bool phone = frequencyHz == 1 && endpointId != null;
+        _label = phone ? "Phone calibration" : frequencyHz == 0 ? "Ear calibration" : $"Sine {frequencyHz:F0} Hz (48 kHz PCM)";
         _state = NativeSourceState.FILE_PLAYING;
 
         _task = Task.Factory.StartNew(() =>
@@ -793,11 +794,21 @@ public sealed class TestSignalSource : IDisposable
                         s = n < 1440 ? (float)(0.18 * Math.Sin(2 * Math.PI * 960 * n / sr)
                             * Math.Exp(-n / 260.0) * Math.Min(1, n / 24.0)) : 0;
                     }
-                    buf[i * 2] = s;
-                    buf[i * 2 + 1] = s;
+                    if (phone)
+                    {
+                        // Up chirp on first endpoint, down chirp 600 ms later on second.
+                        long n = (sent + i) % 57600;
+                        bool up = n < 28800;
+                        double t = (n % 28800) / (double)sr;
+                        float y = t < .04 ? (float)(.16 * Math.Pow(Math.Sin(Math.PI*t/.04),2)
+                            * Math.Sin(2*Math.PI*((up ? 800 : 3000)*t + (up ? 27500 : -27500)*t*t))) : 0f;
+                        buf[2*i] = up ? y : 0;
+                        buf[2*i+1] = up ? 0 : y;
+                    }
+                    else { buf[2*i] = s; buf[2*i+1] = s; }
                     phase += phaseInc;
                 }
-                _fanOut.PushMasterPcm(buf.AsSpan(0, frames * 2), sr, endpointId);
+                _fanOut.PushMasterPcm(buf.AsSpan(0, frames * 2), sr, endpointId, phone);
                 sent += frames;
 
                 double targetMs = sent * 1000.0 / sr;

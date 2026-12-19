@@ -1,0 +1,14 @@
+<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SYNCBEAT · Cân loa</title>
+<style>
+body{margin:0;background:#101216;color:#faf8f5;font:16px/1.5 system-ui}main{max-width:470px;margin:auto;padding:32px 22px}b{letter-spacing:2px;color:#ffb058}h1{font-size:32px;margin:24px 0 12px;line-height:1.2}p,small{color:#c6ccd5}section{background:#20232a;border-radius:20px;padding:18px;margin:22px 0}label{display:block;text-align:center;position:relative;overflow:hidden;border-radius:14px;padding:14px;margin:12px 0;font-weight:650;background:#ffae52;color:#171819}input{position:absolute;inset:0;opacity:0;width:100%;height:100%}label+label{background:#353a44;color:white}fieldset{border:0;padding:0;margin:0}fieldset:disabled{opacity:.35}strong{color:#ffbc75}
+</style>
+<main><b>SYNCBEAT / 3D</b><h1>Cân loa bằng iPhone</h1>
+<p>Đặt máy ở chỗ bạn ngồi nghe nhạc. Giữ yên, không che mic và không nói trong lúc đo.</p>
+<section><strong id="state" aria-live="polite">Đang nối với PC…</strong>
+<fieldset disabled><label>Quay 9 giây có tiếng<input type="file" accept="video/*" capture="environment"></label>
+<label>Chọn tệp Ghi âm<input type="file" accept="audio/*,.m4a,.wav,.mp3"></label></fieldset>
+<div id="info" role="status">Chờ tiếng thử từ cả hai loa rồi mới thu.</div></section>
+<p>Nếu Safari không đọc được video, hãy mở Ghi âm, thu 9 giây trong lúc loa phát, chọn Chia sẻ → Lưu vào Tệp. Quay lại đây và chọn tệp vừa lưu.</p>
+<small>Chỉ gửi số đo qua mạng nội bộ. Video và âm thanh được phân tích trên iPhone. Phiên hết hạn sau 5 phút.</small></main>
+<script src="phone-signal.js"></script><script src="phone-page.js"></script></html>

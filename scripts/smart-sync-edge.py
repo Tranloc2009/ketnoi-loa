@@ -21,11 +21,15 @@ async def main():
   if path.endswith('events'):
    event=web.StreamResponse(headers={**headers,'Content-Type':'text/event-stream'});await event.prepare(req);await event.write(b': connected\n\n');await asyncio.sleep(60);return event
   if path.endswith('bootstrap'):data['token']='mock-session-token-1234'
-  if path.endswith('health'):data.update(engine='syncbeat-native',version='2.2.0',tokenRequired=True)
+  if path.endswith('health'):data.update(engine='syncbeat-native',version='2.3.0',tokenRequired=True)
   if path.endswith('diagnostics'):data.update(branches=[dict(endpointId=x,rendererReady=True,state='READY') for x in outputs])
   response=web.json_response(data,headers=headers);response.force_close();return response
  app=web.Application();app.router.add_route('*','/{tail:.*}',api)
- ui=web.Application();ui.router.add_get('/',lambda req:web.FileResponse('dist/index.html'));ui.router.add_static('/','dist')
+ async def phone(req):
+  action=req.match_info['action']
+  if action=='open':return web.json_response(dict(token='token',urls=['http://192.168.1.9:48732/test/']))
+  return web.json_response(dict(seen=True,round=1,report=dict(delta=-72,quality=77,delays=[-72,-72,-72])))
+ ui=web.Application();ui.router.add_post('/phone/{action}',phone);ui.router.add_get('/',lambda req:web.FileResponse('dist/index.html'));ui.router.add_static('/','dist')
  for a,port in [(ui,3000),(app,48731)]:
   runner=web.AppRunner(a);await runner.setup();await web.TCPSite(runner,'127.0.0.1',port).start()
  async with async_playwright() as pw:
@@ -69,5 +73,13 @@ async def main():
   await p.goto('http://127.0.0.1:3000/?native=1&restart=1');await p.get_by_text('WINDOWS NATIVE',exact=False).first.wait_for(timeout=15000)
   assert await p.evaluate('Object.keys(localStorage).some(k=>k.includes("ear:") && JSON.parse(localStorage[k]).Bose===100)')
   print('PASS persisted pair after relaunch')
+  await p.get_by_text('QR iPhone',exact=True).click()
+  await p.get_by_text('Đã kết nối iPhone',exact=True).wait_for()
+  await p.get_by_text('Phát nhịp đo',exact=True).click()
+  await p.get_by_text('Đo lại',exact=True).wait_for()
+  assert outputs['Bose']['manualDelayMs']==172,outputs
+  assert any(x.endswith('sources/select') and y['frequencyHz']==1 and y['endpointId']=='Sony' for x,y in calls)
+  await p.get_by_text('Lưu cho cặp loa',exact=True).click()
+  print('PASS QR session, measured correction sign and saved delay')
   await b.close()
 asyncio.run(main())

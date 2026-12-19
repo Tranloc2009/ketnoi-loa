@@ -1,3 +1,4 @@
+import { PhoneSync } from './PhoneSync';
 import {
   useCallback,
   useEffect,
@@ -125,7 +126,8 @@ function hydrateSpeakers(
   return applyStageLayoutToSpeakers(hydrated);
 }
 
-function EarSync({ pair, diagnostics, ensure, onFinish, onManual, url, muted }: {
+function EarSync({ phoneFirst, pair, diagnostics, ensure, onFinish, onManual, url, muted }: {
+  phoneFirst: boolean;
   pair: SpeakerConfig[];
   diagnostics: NativeDiagnosticsSnapshot | null;
   ensure: () => Promise<boolean>;
@@ -134,6 +136,7 @@ function EarSync({ pair, diagnostics, ensure, onFinish, onManual, url, muted }: 
   url: string;
   muted: boolean;
 }) {
+  const [phone,setPhone]=useState(phoneFirst);
   const [first, second] = pair;
   const [offset, setOffset] = useState(() => Math.max(-300, Math.min(300, Math.round(
     first.manualDelayMs + first.compensationDelayMs - second.manualDelayMs - second.compensationDelayMs))));
@@ -184,15 +187,28 @@ function EarSync({ pair, diagnostics, ensure, onFinish, onManual, url, muted }: 
   const btn='rounded-xl px-3 py-2 bg-white/10 hover:bg-white/15 disabled:opacity-40 text-sm';
   return <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-3">
     <section role="dialog" aria-modal="true" aria-label="Đồng bộ bằng tai" className="max-h-[92vh] overflow-auto w-full max-w-lg bg-[#16191f] text-white rounded-3xl p-5 shadow-2xl space-y-4">
-      <div className="flex justify-between items-center"><h2 className="text-xl font-semibold">Đồng bộ bằng tai</h2>
+      <div className="flex justify-between items-center"><h2 className="text-xl font-semibold">{phone?'Cân loa bằng QR':'Đồng bộ bằng tai'}</h2>
         <button disabled={busy} className={btn} onClick={()=>void finish(false)}>Hủy</button></div>
-      <p className="text-sm text-white/75">Auto Sync cân bằng bộ đệm và bù trôi liên tục. Ngồi tại vị trí nghe, giảm âm lượng rồi thử A và B. Chọn bản nghe như một tiếng gõ duy nhất.</p>
+      {!phone && <p className="text-sm text-white/75">Auto Sync cân bằng bộ đệm và bù trôi liên tục. Ngồi tại vị trí nghe, giảm âm lượng rồi thử A và B. Chọn bản nghe như một tiếng gõ duy nhất.</p>}
       {pair.map((sp,i)=>{
         const branch=diagnostics?.branches.find(x=>x.endpointId===sp.endpointId);
         return <div key={sp.id} className="flex justify-between items-center text-sm gap-2">
           <div>{sp.customName || sp.name}<div className="text-xs text-white/60">{branch?.rendererReady ? 'Bộ đệm '+branch.bufferFillMs+' ms · Bù trôi '+branch.driftPpm+' ppm' : 'Chờ mở loa'}</div></div>
           <strong className="text-[#f2ab51] whitespace-nowrap">+{Math.max(0,i===0?offset:-offset)} ms</strong></div>;
       })}
+      {phone ? <PhoneSync offset={offset} busy={busy}
+        stop={()=>controlNativePlayback('stop',undefined,url)}
+        start={async()=>{
+          if(muted||pair.some(s=>s.muted||!s.volume)||!first.endpointId)throw Error('Kiểm tra âm lượng và loa trước.');
+          if(!await ensure())throw Error('Kiểm tra kết nối hai loa.');
+          setPreviewed(true);
+          await send(config(offset));
+          const r=await selectNativeSource({kind:'test-tone',frequencyHz:1,durationSec:30,endpointId:first.endpointId},url);
+          if(!r.ok)throw Error(r.error||'Không phát được tiếng đo.');
+        }}
+        apply={async ms=>{setBusy(true);try{await send(config(ms));setOffset(ms)}catch(e){await send(config(offset));throw e}finally{setBusy(false)}}}
+        save={()=>void finish(true)} back={()=>setPhone(false)}/> : <>
+      <button className={btn} disabled={busy} onClick={()=>setPhone(true)}>Quét QR bằng iPhone</button>
       <div className="grid grid-cols-2 gap-2">
         {[a,b].map((ms,i)=><div key={i} className="grid gap-2">
           <button disabled={busy} className={btn} onClick={()=>void audition(ms)}>Nghe {i?'B':'A'} · {ms>0?'+':''}{ms} ms</button>
@@ -206,6 +222,7 @@ function EarSync({ pair, diagnostics, ensure, onFinish, onManual, url, muted }: 
         <button className={btn} disabled={busy} onClick={()=>void audition(offset)}>Nghe mức đang chọn</button>
         <button className={btn} disabled={busy} onClick={()=>setOffset(Math.min(300,offset+1))}>+1 ms</button>
       </div>
+      </>}
       {error && <p role="alert" className="text-red-300 text-sm">{error}</p>}
       <div className="flex justify-between gap-2">
         <button disabled={busy} className={btn} onClick={()=>void finish(false,true)}>Chỉnh thủ công</button>
@@ -283,6 +300,7 @@ export default function App() {
   // UI overlays & UX
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [addSpeakerOpen, setAddSpeakerOpen] = useState(false);
+  const [phoneFirst,setPhoneFirst]=useState(false);
   const [earOpen, setEarOpen] = useState(false);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(false);
@@ -1434,6 +1452,7 @@ export default function App() {
       setIsPlaying(false);
     }
     engineRef.current?.disconnectNativePcm();
+    setPhoneFirst(false);
     setEarOpen(true);
   };
 
@@ -1537,6 +1556,8 @@ export default function App() {
         </div>
 
         <div className="pointer-events-auto flex items-center gap-2 shrink-0">
+          <button type="button" onClick={()=>{openEarCalibration();setPhoneFirst(true)}}
+            className="rounded-lg px-3 py-2 text-xs font-bold bg-[#ffb052] text-black whitespace-nowrap">QR iPhone</button>
           <button
             type="button"
             onClick={openEarCalibration}
@@ -2065,7 +2086,7 @@ export default function App() {
         onAddDemoSet={handleAddDemoSet}
       />
 
-      {earOpen && pair.length === 2 && <EarSync pair={pair} diagnostics={nativeDiagnostics}
+      {earOpen && pair.length === 2 && <EarSync phoneFirst={phoneFirst} pair={pair} diagnostics={nativeDiagnostics}
         url={nativeStatus.url} ensure={ensureNativeOutputs} muted={masterMuted || !masterVolume}
         onManual={()=>{ setEarOpen(false); setSyncModalOpen(true); }}
         onFinish={(result)=>{
@@ -2174,4 +2195,3 @@ export default function App() {
     </div>
   );
 }
-

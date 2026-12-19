@@ -25,7 +25,7 @@ public sealed record DiagnosticsSnapshotDto(
 /// </summary>
 public sealed class PlaybackCoordinator : IDisposable
 {
-    public const string EngineVersion = "2.2.0";
+    public const string EngineVersion = "2.3.0";
     private readonly object _outputGate = new();
     private readonly Dictionary<string, SpeakerBranchSettings> _desiredOutputs = new(StringComparer.OrdinalIgnoreCase);
     private readonly Timer _recoveryTimer;

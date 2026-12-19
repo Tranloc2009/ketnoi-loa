@@ -475,6 +475,7 @@ public sealed class AudioFanOutEngine : IDisposable
     private readonly ConcurrentDictionary<string, SpeakerBranchProcessor> _branches = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, ParametricEqDto> _savedSpeakerEqs = new(StringComparer.OrdinalIgnoreCase);
     private readonly StereoResampler _inputResampler = new();
+    private readonly float[] _probe = new float[1920];
     private float[] _masterScratch = new float[16384];
     private float _masterVolume = 0.85f;
     private float _currentMasterVolume = 0.85f;
@@ -557,7 +558,7 @@ public sealed class AudioFanOutEngine : IDisposable
     /// Converts to 48 kHz stereo float32 once, applies Master EQ + Master Gain, and fans out
     /// identical samples to every independent speaker ring buffer.
     /// </summary>
-    public void PushMasterPcm(ReadOnlySpan<float> interleavedStereo, int sourceSampleRate, string? onlyEndpointId = null)
+    public void PushMasterPcm(ReadOnlySpan<float> interleavedStereo, int sourceSampleRate, string? onlyEndpointId = null, bool phone = false)
     {
         if (interleavedStereo.Length < 2) return;
 
@@ -605,7 +606,15 @@ public sealed class AudioFanOutEngine : IDisposable
         // Fan-out identical PCM block to every speaker branch independently
         foreach (var branch in _branches.Values)
         {
-            if (onlyEndpointId == null || string.Equals(branch.EndpointId, onlyEndpointId, StringComparison.OrdinalIgnoreCase))
+            if (phone)
+            {
+                if (_branches.Count != 2 || onlyEndpointId == null || !_branches.ContainsKey(onlyEndpointId)) continue;
+                int side = branch.EndpointId == onlyEndpointId ? 0 : 1;
+                for (int i=0; i<working.Length; i+=2)
+                    _probe[i]=_probe[i+1]=working[i+side];
+                branch.EnqueueMasterPcm(_probe.AsSpan(0, working.Length));
+            }
+            else if (onlyEndpointId == null || string.Equals(branch.EndpointId, onlyEndpointId, StringComparison.OrdinalIgnoreCase))
                 branch.EnqueueMasterPcm(working);
         }
     }
