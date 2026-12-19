@@ -1,0 +1,76 @@
+name: SYNCBEAT Windows Test App
+
+on:
+  push:
+    branches:
+      - 'preview/**'
+  workflow_dispatch:
+
+jobs:
+  package-windows-app:
+    name: Build Portable Windows App
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Install JS dependencies
+        run: npm install --no-audit --no-fund
+      - name: Verify TypeScript
+        run: npm run lint
+      - name: Run frontend unit tests
+        run: npm test
+      - name: Build production React frontend
+        run: npm run build
+      - name: Verify Windows Native C# tests
+        run: dotnet test native/SyncBeat.Native.Tests/SyncBeat.Native.Tests.csproj -c Release --verbosity normal
+      - name: Publish Windows Native WASAPI engine
+        run: dotnet publish native/SyncBeat.Native.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o preview-package/native
+      - name: Publish portable Windows app
+        run: dotnet publish desktop/SyncBeat.Desktop.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o preview-package
+      - name: Copy built web UI
+        shell: pwsh
+        run: |
+          Copy-Item -Recurse -Force dist preview-package/wwwroot
+          $exe = 'preview-package/SYNCBEAT-3D-Test.exe'
+          if (-not (Test-Path $exe)) { throw "Desktop executable not found: $exe" }
+          if (-not (Test-Path 'preview-package/native/SyncBeat.Native.exe')) { throw "Native WASAPI executable missing" }
+          if (-not (Test-Path 'preview-package/wwwroot/index.html')) { throw "React UI missing" }
+      - name: Add quick start guide
+        shell: pwsh
+        run: |
+          @'
+          SYNCBEAT 3D - WINDOWS TEST APP (WIN-X64)
+          ====================================
+          1. Extract the entire ZIP to a normal folder (do not run inside ZIP).
+          2. Double click SYNCBEAT-3D-Test.exe.
+          3. Windows SmartScreen may request verification because this test build is unsigned.
+          4. Wait until Edge opens the SYNCBEAT window; if Edge is unavailable, default browser opens.
+          5. Configure Windows Bluetooth speakers first, then add them in SYNCBEAT.
+          6. The app starts its own WASAPI engine; Native diagnostics are shown in Settings.
+          7. To close completely, right-click the SYNCBEAT tray icon and choose Thoat SYNCBEAT.
+          8. Logs: %LOCALAPPDATA%\SYNCBEAT3D\logs\portable-launcher.log
+
+          LIMITATIONS:
+          - This test build is NOT a signed Windows installer.
+          - FLAC Web Audio playback is available; native FLAC UI handoff is not yet verified.
+          - Multi-speaker Bluetooth and process capture require real hardware verification.
+          - Native Chrome/Edge process capture requires supported Windows 10 build or Windows 11.
+          - Local audio services only bind to 127.0.0.1.
+          '@ | Set-Content -Path 'preview-package/READ_ME_FIRST.txt' -Encoding utf8
+      - name: Upload Windows portable ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: SYNCBEAT-3D-Windows-Portable-Test
+          path: preview-package/
+          if-no-files-found: error
+          retention-days: 14
