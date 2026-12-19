@@ -35,6 +35,47 @@ jobs:
         run: dotnet test native/SyncBeat.Native.Tests/SyncBeat.Native.Tests.csproj -c Release --verbosity normal
       - name: Publish Windows Native WASAPI engine
         run: dotnet publish native/SyncBeat.Native.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o preview-package/native
+      - name: Smoke test real native PCM service (no physical speakers)
+        shell: pwsh
+        run: |
+          $proc = Start-Process -FilePath (Resolve-Path 'preview-package/native/SyncBeat.Native.exe') -PassThru -RedirectStandardOutput native-smoke.stdout.log -RedirectStandardError native-smoke.stderr.log
+          $socket = [System.Net.WebSockets.ClientWebSocket]::new()
+          $timeout = [System.Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(25))
+          try {
+            $origin = 'http://127.0.0.1:3000'
+            $api = 'http://127.0.0.1:48731'
+            $health = $null
+            for ($i = 0; $i -lt 40; $i++) {
+              try { $health = Invoke-RestMethod "$api/api/health" -TimeoutSec 1; break } catch { Start-Sleep -Milliseconds 250 }
+            }
+            if ($health.version -ne '2.1.0') { throw 'Native health/version failed' }
+            $session = Invoke-RestMethod "$api/api/session/bootstrap" -Method Post -Headers @{ Origin = $origin } -ContentType 'application/json' -Body '{}'
+            if (-not $session.ok) { throw 'Session bootstrap failed' }
+            $socket.Options.SetRequestHeader('Origin', $origin)
+            $socket.ConnectAsync([Uri]'ws://127.0.0.1:48731/api/pcm', $timeout.Token).GetAwaiter().GetResult()
+            $auth = [Text.Encoding]::UTF8.GetBytes($session.token)
+            $socket.SendAsync([ArraySegment[byte]]::new($auth), [System.Net.WebSockets.WebSocketMessageType]::Text, $true, $timeout.Token).GetAwaiter().GetResult()
+            $reply = [byte[]]::new(64)
+            $received = $socket.ReceiveAsync([ArraySegment[byte]]::new($reply), $timeout.Token).GetAwaiter().GetResult()
+            if ([Text.Encoding]::UTF8.GetString($reply, 0, $received.Count) -ne 'ready') { throw 'PCM auth handshake failed' }
+            $packet = [byte[]]::new(8192)
+            $sample = [BitConverter]::GetBytes([single]0.2)
+            for ($i = 0; $i -lt $packet.Length; $i += 4) { [Array]::Copy($sample, 0, $packet, $i, 4) }
+            for ($i = 0; $i -lt 5; $i++) {
+              $socket.SendAsync([ArraySegment[byte]]::new($packet), [System.Net.WebSockets.WebSocketMessageType]::Binary, $true, $timeout.Token).GetAwaiter().GetResult()
+            }
+            Start-Sleep -Milliseconds 200
+            $diag = Invoke-RestMethod "$api/api/diagnostics"
+            if ($diag.source.kind -ne 'web-pcm' -or $diag.masterFrames -ne 5120 -or -not $diag.source.hasSignal) { throw 'PCM did not reach master timeline' }
+            Write-Host "PASS: authenticated PCM reached native timeline: $($diag.masterFrames) stereo frames; RMS $($diag.masterRms)"
+          } finally {
+            $socket.Abort()
+            $socket.Dispose()
+            $timeout.Dispose()
+            if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+            Get-Content native-smoke.stdout.log -ErrorAction SilentlyContinue
+            Get-Content native-smoke.stderr.log -ErrorAction SilentlyContinue
+          }
       - name: Publish portable Windows app
         run: dotnet publish desktop/SyncBeat.Desktop.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o preview-package
       - name: Copy built web UI
