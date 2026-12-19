@@ -1,0 +1,62 @@
+import asyncio,os,json,struct
+import soundfile as sf
+import numpy as np
+sf.write('song.flac', .15*np.sin(2*np.pi*523*np.arange(44100*18)/44100),44100)
+from aiohttp import web
+from playwright.async_api import async_playwright
+async def main():
+ outputs={};calls=[];packets=[];ws_count=[]
+ async def api(req):
+  path=req.path
+  if path=='/api/pcm':
+   ws=web.WebSocketResponse();await ws.prepare(req);await ws.receive_str();await ws.send_str('ready');ws_count.append(1)
+   async for msg in ws:
+    if isinstance(msg.data,bytes):packets.append(max(struct.unpack('<2048f',msg.data)))
+   return ws
+  data={'ok':True};headers={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'*','Access-Control-Allow-Methods':'GET,POST,OPTIONS'}
+  if req.method=='POST':
+   body=await req.json();calls.append((path,body))
+   if 'outputs/' in path:outputs[body['endpointId']]=body
+  if path.endswith('bootstrap'):data['token']='mock-session-token-1234'
+  if path.endswith('health'):data.update(engine='syncbeat-native',version='2.2.0',tokenRequired=True)
+  if path.endswith('diagnostics'):data.update(branches=[dict(endpointId=x,rendererReady=True,state='READY') for x in outputs])
+  return web.json_response(data,headers=headers)
+ app=web.Application();app.router.add_route('*','/{tail:.*}',api)
+ ui=web.Application();ui.router.add_get('/',lambda req:web.FileResponse('dist/index.html'));ui.router.add_static('/','dist')
+ for a,port in [(ui,3000),(app,48731)]:
+  runner=web.AppRunner(a);await runner.setup();await web.TCPSite(runner,'127.0.0.1',port).start()
+ async with async_playwright() as pw:
+  b=await pw.chromium.launch(channel='msedge',args=['--no-sandbox','--enable-unsafe-swiftshader','--autoplay-policy=no-user-gesture-required'])
+  p=await b.new_page();p.on('pageerror',lambda e:print('ERROR',e));p.set_default_timeout(13000)
+  sp=[dict(id=x,endpointId=x,name=x,sourceNamespace='win',volume=.5,muted=False,channelRole='stereo',manualDelayMs=0,compensationDelayMs=0,connectionType='bluetooth',assetId='sony-ult',brand=x,model=x,stagePosition=dict(x=0,z=0,rotationY=0)) for x in ['Sony','Bose']]
+  await p.add_init_script('if(!localStorage.syncbeat_3d_state_v1)localStorage.syncbeat_3d_state_v1='+json.dumps(json.dumps(dict(speakers=sp)))+';')
+  await p.goto('http://127.0.0.1:3000/?native=1');await p.wait_for_timeout(1400)
+  print((await p.locator('body').inner_text())[:600])
+  await p.get_by_text('Đồng bộ',exact=True).first.click();await p.get_by_text('Nghe A · -100 ms',exact=True).click()
+  await p.get_by_text('Chọn A',exact=True).click()
+  assert outputs['Bose']['manualDelayMs']==100 and outputs['Sony']['manualDelayMs']==0,outputs
+  assert any(x.endswith('sources/select') and y['frequencyHz']==0 for x,y in calls)
+  await p.get_by_text('Lưu cho cặp loa',exact=True).click();await p.wait_for_timeout(500)
+  await p.reload();await p.wait_for_timeout(1400)
+  print('saved',await p.evaluate('Object.keys(localStorage).filter(k=>k.includes("ear:")).map(k=>localStorage[k])'))
+  await p.locator('input[type=file]').first.set_input_files('song.flac');await p.wait_for_timeout(3200)
+  print('FLAC packets',len(packets),max(packets,default=0),outputs)
+  assert max(packets,default=0)>0.01 and outputs['Bose']['manualDelayMs']==100
+  await p.get_by_text('Dừng',exact=True).first.click();await p.wait_for_timeout(500)
+  await p.get_by_text('Phát',exact=True).first.click();await p.wait_for_timeout(900)
+  assert len(ws_count)==1 and max(packets[-20:])>0.01
+  print('PASS pause/resume, one socket')
+  await p.get_by_text('YouTube',exact=True).first.click()
+  await p.evaluate("""() => {
+    navigator.mediaDevices.getDisplayMedia=async()=>{
+      const c=new AudioContext(), osc=c.createOscillator(), d=c.createMediaStreamDestination();
+      osc.connect(d); osc.start(); await c.resume();
+      window.mockTab=[c,osc,d]; return d.stream;
+    }
+  }""")
+  await p.get_by_text('Thu âm trình duyệt',exact=True).first.click()
+  await p.wait_for_timeout(1800)
+  assert len(ws_count)==1 and max(packets[-20:])>0.1
+  print('PASS synthetic shared tab after FLAC; one socket')
+  await b.close()
+asyncio.run(main())
