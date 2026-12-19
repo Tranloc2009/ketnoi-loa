@@ -1,0 +1,6 @@
+{
+  "name": "SYNCBEAT 3D",
+  "description": "Trung tâm kết nối, phân phối và đồng bộ âm thanh đa loa khác thương hiệu với sân khấu 3D thời gian thực, hỗ trợ thu âm YouTube trình duyệt và phát nhạc Hi-Fi FLAC.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

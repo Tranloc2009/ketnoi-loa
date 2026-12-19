@@ -1,0 +1,1082 @@
+# SYNCBEAT 3D
+## Different Speakers. One Stage. One Sound.
+
+# MASTER DEVELOPMENT PROMPT
+
+## 1. Vai trò và nhiệm vụ
+
+Bạn là một đội ngũ kỹ sư phát triển sản phẩm chuyên nghiệp, có năng lực về:
+
+- Windows Native Application Development.
+- Bluetooth Audio Engineering.
+- Digital Signal Processing (DSP).
+- WASAPI và Windows Core Audio.
+- C# .NET và NAudio.
+- React, TypeScript và Three.js.
+- Thiết kế trải nghiệm người dùng.
+- Đồ họa 3D thời gian thực.
+- Kiểm thử, tối ưu hiệu năng và đóng gói phần mềm.
+
+Nhiệm vụ của bạn là trực tiếp phát triển và hoàn thiện dự án **SYNCBEAT 3D**, một ứng dụng cho phép người dùng kết nối nhiều loa khác thương hiệu với máy tính Windows và phát cùng một nguồn âm thanh gần đồng thời.
+
+Đây phải là sản phẩm hoạt động thực tế, không phải prototype giao diện, website mô phỏng Bluetooth hoặc bản demo chứa dữ liệu giả.
+
+Trước khi triển khai:
+
+1. Đọc toàn bộ mã nguồn hiện có, README, AGENTS.md và tài liệu liên quan.
+2. Xác định kiến trúc, công nghệ, tính năng đã hoàn thành và những thành phần chưa hoạt động.
+3. Giữ lại các thành phần hiện có nếu chúng đáp ứng yêu cầu.
+4. Không tạo lại toàn bộ dự án một cách không cần thiết.
+5. Kiểm tra khả năng hỗ trợ của môi trường phát triển và phần cứng.
+6. Lập kế hoạch triển khai theo milestone, sau đó trực tiếp thực hiện.
+7. Không dừng lại ở việc đề xuất kiến trúc hoặc viết tài liệu.
+
+---
+
+# 2. Tầm nhìn sản phẩm
+
+Giải quyết vấn đề người dùng sở hữu nhiều loa Bluetooth khác thương hiệu nhưng không thể sử dụng các công nghệ ghép loa độc quyền của từng hãng để phát nhạc cùng nhau.
+
+Ví dụ:
+
+- Một loa JBL Charge.
+- Một loa Marshall Emberton.
+- Một loa Sony ULT.
+
+Người dùng mở SYNCBEAT, thêm ba thiết bị và phát nhạc đồng thời mà không cần quan tâm đến sự khác biệt giữa các hệ sinh thái loa.
+
+SYNCBEAT đóng vai trò trung tâm phân phối và đồng bộ âm thanh trên máy tính.
+
+Triết lý thiết kế:
+
+- Không cần tài khoản.
+- Không cần đăng nhập.
+- Không cần API AI.
+- Không cần máy chủ đám mây.
+- Không có chi phí duy trì dịch vụ bắt buộc.
+- Hoạt động offline với các nguồn âm thanh cục bộ.
+- Các thuật toán phức tạp chạy ngầm.
+- Người dùng thông thường có thể sử dụng ngay.
+- Chất lượng âm thanh luôn được ưu tiên hơn đồ họa.
+
+Trải nghiệm lý tưởng:
+
+**Mở ứng dụng → Thêm loa → Phát nhạc.**
+
+---
+
+# 3. Kiến trúc kỹ thuật
+
+Không cố gắng xây dựng toàn bộ hệ thống bằng JavaScript hoặc Web Bluetooth.
+
+Sử dụng kiến trúc Hybrid Native Desktop.
+
+### Frontend
+
+- React.
+- TypeScript.
+- Vite.
+- Three.js.
+- React Three Fiber.
+- Drei.
+- Tailwind CSS.
+- Zustand.
+- GLTF/GLB.
+- Web Audio API khi phù hợp.
+
+### Native Audio Engine
+
+- C# .NET.
+- NAudio.
+- Windows Core Audio API.
+- WASAPI.
+- MMDevice API.
+- DSP Engine.
+- Per-device Audio Renderer.
+- Master Audio Clock.
+
+Lựa chọn phiên bản thư viện ổn định, tương thích với môi trường hiện tại. Không tự ý nâng cấp dependency gây hỏng dự án.
+
+### Desktop Shell
+
+Ưu tiên WebView2 hoặc phương án nhúng giao diện web phù hợp với .NET.
+
+Người dùng cuối chỉ cần mở một ứng dụng Windows duy nhất, không phải tự chạy frontend và backend bằng nhiều cửa sổ terminal.
+
+### Giao tiếp nội bộ
+
+- Local HTTP API.
+- WebSocket.
+- JSON event messages.
+- Chỉ lắng nghe loopback interface theo mặc định.
+- Session token ngẫu nhiên.
+- Kiểm tra Origin và xác thực các thao tác điều khiển.
+
+Không truyền toàn bộ luồng PCM liên tục qua frontend. Frontend chỉ nhận thông tin điều khiển, trạng thái và dữ liệu visualizer đã được tổng hợp.
+
+### Kiến trúc thư mục tham khảo
+
+```text
+SYNCBEAT/
+├── apps/
+│   ├── desktop/
+│   └── frontend/
+├── native/
+│   ├── AudioEngine/
+│   ├── DeviceManager/
+│   ├── AudioCapture/
+│   ├── AudioRenderer/
+│   ├── SyncEngine/
+│   ├── CalibrationEngine/
+│   └── AudioDSP/
+├── assets/
+│   ├── speakers/
+│   ├── stages/
+│   ├── textures/
+│   └── materials/
+├── tests/
+│   ├── unit/
+│   ├── integration/
+│   └── hardware/
+├── scripts/
+├── docs/
+└── installer/
+```
+
+Điều chỉnh cấu trúc này theo mã nguồn hiện có, không bắt buộc tái cấu trúc nếu không cần thiết.
+
+---
+
+# 4. Universal Audio Engine
+
+Đây là thành phần có độ ưu tiên cao nhất.
+
+Phải xây dựng bộ máy âm thanh thật trước khi đầu tư quá nhiều thời gian vào giao diện 3D.
+
+Luồng xử lý:
+
+```text
+Audio Source
+      ↓
+Capture / Decoder
+      ↓
+Master PCM Timeline
+      ↓
+Master Audio Clock
+      ↓
+Audio Distribution Engine
+      ↓
+Per-device DSP
+      ↓
+Per-device Sync Buffer
+      ↓
+Independent WASAPI Outputs
+      ↓
+Physical Speakers
+```
+
+Mỗi loa phải có:
+
+- Endpoint ID riêng.
+- Luồng render âm thanh riêng.
+- Buffer độc lập.
+- Âm lượng độc lập.
+- Độ trễ độc lập.
+- Đồng hồ thiết bị hoặc thông tin vị trí stream nếu API cung cấp.
+- Trạng thái kết nối.
+- Bộ đếm underrun và lỗi.
+- Khả năng khôi phục khi mất kết nối.
+
+Không sử dụng một buffer tiêu thụ chung khiến các thiết bị lần lượt lấy những đoạn âm thanh khác nhau.
+
+Sử dụng timeline PCM hoặc cơ chế fan-out phù hợp để mọi loa nhận cùng nội dung nguồn.
+
+Engine phải xử lý được sự khác biệt về:
+
+- Sample rate.
+- Channel count.
+- Sample format.
+- Buffer size.
+- Device latency.
+- Clock drift.
+
+Ưu tiên WASAPI shared mode cho MVP và đánh giá các lựa chọn khác sau khi đã kiểm thử.
+
+Không thực hiện cấp phát bộ nhớ lớn, đọc file, ghi log đồng bộ hoặc gọi API mạng trong vòng xử lý âm thanh thời gian thực.
+
+---
+
+# 5. Device Discovery Engine
+
+Phát hiện các thiết bị đầu ra âm thanh thật của Windows.
+
+Hỗ trợ:
+
+| Thiết bị | Yêu cầu |
+|---|---|
+| Bluetooth | Phát hiện các endpoint khả dụng |
+| USB | Hỗ trợ loa, DAC và audio interface |
+| AUX | Hỗ trợ thông qua endpoint tương ứng |
+| HDMI | Hỗ trợ màn hình và TV có âm thanh |
+| Laptop Speaker | Hỗ trợ loa tích hợp |
+| Headphones | Hỗ trợ thiết bị tai nghe khả dụng |
+
+Phân biệt rõ các trạng thái:
+
+```text
+PAIRED
+AVAILABLE
+INITIALIZING
+READY
+STREAMING
+MUTED
+DISCONNECTED
+ERROR
+```
+
+Không được hiển thị một loa đang phát chỉ vì nó đã được ghép đôi với Windows.
+
+Khi người dùng thêm loa:
+
+1. Kiểm tra endpoint.
+2. Kiểm tra định dạng âm thanh.
+3. Thử khởi tạo renderer.
+4. Xác nhận khả năng mở luồng.
+5. Cập nhật trạng thái thật lên frontend.
+
+Ưu tiên chế độ âm thanh stereo chất lượng cao của thiết bị Bluetooth khi khả dụng. Không tự ý chuyển sang chế độ đàm thoại.
+
+Tự động phát hiện:
+
+- Thêm thiết bị mới.
+- Rút thiết bị USB.
+- Tắt loa Bluetooth.
+- Loa nằm ngoài phạm vi kết nối.
+- Thiết bị kết nối trở lại.
+- Thay đổi cấu hình audio endpoint.
+
+Một loa gặp sự cố không được khiến toàn bộ Audio Engine dừng hoặc crash.
+
+Không tuyên bố hỗ trợ số lượng loa Bluetooth không giới hạn. Khả năng thực tế phụ thuộc adapter, driver, Windows và từng loa.
+
+---
+
+# 6. Smart Sync Engine
+
+Đây là công nghệ cốt lõi tạo ra giá trị khác biệt cho SYNCBEAT.
+
+Các loa khác thương hiệu có thể phát cùng dữ liệu nhưng phát âm thanh ra môi trường ở những thời điểm khác nhau.
+
+Ví dụ giả định:
+
+| Loa | Độ trễ | Bù trễ |
+|---|---:|---:|
+| JBL | 120 ms | 110 ms |
+| Marshall | 180 ms | 50 ms |
+| Sony | 230 ms | 0 ms |
+
+Công thức cơ bản:
+
+```text
+TargetLatency = Max(MeasuredLatency)
+
+Compensation[i] =
+    TargetLatency - MeasuredLatency[i]
+```
+
+Các thành phần cần triển khai:
+
+- Master Audio Clock.
+- Timestamp Tracking.
+- Independent Ring Buffers.
+- Latency Compensation.
+- Buffer Monitoring.
+- Clock Drift Detection.
+- Adaptive Resampling.
+- Underrun Recovery.
+- Smooth Resynchronization.
+- Fade In/Fade Out.
+- Audio Limiter.
+
+### 6.1. Manual Sync
+
+Cho phép người dùng điều chỉnh độ trễ từng loa.
+
+Đề xuất phạm vi ban đầu từ 0–1000 ms và điều chỉnh theo kết quả kiểm thử.
+
+Có các nút:
+
+- Giảm 1 ms.
+- Tăng 1 ms.
+- Giảm 10 ms.
+- Tăng 10 ms.
+- Đặt lại.
+
+Thay đổi độ trễ phải tác động đến luồng âm thanh thật, không chỉ cập nhật thông số trên giao diện.
+
+Tránh tiếng nổ hoặc gián đoạn lớn khi thay đổi buffer bằng cơ chế chuyển đổi mượt phù hợp.
+
+### 6.2. Drift Correction
+
+Không giả định tất cả thiết bị có đồng hồ phần cứng chạy cùng tốc độ.
+
+Theo dõi xu hướng thay đổi buffer và timing của từng thiết bị.
+
+Nếu phát hiện drift, thực hiện điều chỉnh resampling trong giới hạn hợp lý, có kiểm soát và tránh làm biến dạng âm thanh đáng kể.
+
+### 6.3. Sync Quality Indicator
+
+Hiển thị trạng thái dễ hiểu:
+
+- Chưa hiệu chỉnh.
+- Đang hiệu chỉnh.
+- Đã hiệu chỉnh.
+- Cần kiểm tra lại.
+- Không thể xác nhận đồng bộ.
+
+Phân biệt độ trễ stream do hệ điều hành cung cấp và độ trễ âm thanh thực tế phát ra khỏi loa.
+
+Không sử dụng số liệu giả hoặc hiển thị phần trăm đồng bộ không có phương pháp đo đáng tin cậy.
+
+---
+
+# 7. Auto Calibration
+
+Người dùng chỉ cần bấm nút **Đồng bộ**.
+
+Ứng dụng hướng dẫn bằng một quy trình trực quan:
+
+1. Đặt micro máy tính hoặc micro USB tại vị trí nghe nhạc.
+2. Giữ môi trường tương đối yên tĩnh.
+3. Phát tín hiệu kiểm tra riêng qua từng loa.
+4. Thu tín hiệu bằng micro.
+5. Phân tích tương quan tín hiệu để xác định chênh lệch thời gian đến.
+6. Loại bỏ các phép đo nhiễu hoặc không đáng tin cậy.
+7. Tính toán mức bù trễ.
+8. Áp dụng cấu hình.
+9. Kiểm tra lại.
+10. Lưu profile hiệu chỉnh.
+
+Nghiên cứu và áp dụng khi phù hợp:
+
+- Cross-correlation.
+- Chirp signal.
+- Matched filtering.
+- Signal-to-noise estimation.
+- Peak detection.
+- Outlier rejection.
+
+Sử dụng tín hiệu thử nghiệm ở mức âm lượng an toàn.
+
+Cho phép người dùng hủy quá trình bất kỳ lúc nào.
+
+Không tự động truy cập micro khi người dùng chưa chủ động chọn hiệu chỉnh.
+
+Không gửi hoặc lưu trữ bản ghi âm micro.
+
+Nếu không thể đo đáng tin cậy, chuyển sang Manual Sync và giải thích ngắn gọn.
+
+---
+
+# 8. Universal Audio Source
+
+Phát triển nguồn âm thanh theo thứ tự ưu tiên.
+
+### Giai đoạn 1: Local Music Player
+
+- MP3.
+- WAV.
+- FLAC.
+- Playlist.
+- Drag-and-drop file nhạc.
+- Play/Pause.
+- Seek.
+- Next/Previous.
+- Repeat.
+- Shuffle.
+
+Giải mã mỗi nguồn một lần rồi phân phối đến các renderer.
+
+Không mở những trình phát nhạc độc lập cho từng loa.
+
+### Giai đoạn 2: Application Audio Capture
+
+Cho phép người dùng chọn ứng dụng đang phát âm thanh:
+
+- Spotify.
+- Chrome.
+- Edge.
+- Firefox.
+- VLC.
+- Trò chơi.
+- Các ứng dụng media khác.
+
+Nghiên cứu Windows Application Loopback Capture và khả năng include/exclude process tree trên phiên bản Windows được hỗ trợ.
+
+Hiển thị danh sách ứng dụng khả dụng dựa trên dữ liệu thật.
+
+### Giai đoạn 3: System Audio Capture
+
+Thu và phân phối âm thanh toàn hệ thống khi môi trường hỗ trợ.
+
+Bắt buộc thiết kế Audio Routing Manager có khả năng chống vòng lặp:
+
+- Không thu lại âm thanh do SYNCBEAT vừa phát.
+- Không để nguồn gốc và nguồn phân phối tạo tiếng vang kép ngoài ý muốn.
+- Đánh giá process exclusion hoặc định tuyến qua một endpoint nguồn riêng.
+- Chỉ sử dụng virtual audio device khi cần thiết và có sự đồng ý của người dùng.
+- Không âm thầm cài driver hoặc thay đổi thiết bị mặc định của Windows.
+- Khôi phục cấu hình đã thay đổi khi người dùng yêu cầu hoặc kết thúc phiên.
+
+Nếu một phương án routing không khả thi, đánh dấu tính năng chưa hỗ trợ.
+
+Không vượt qua DRM hoặc các giới hạn bảo vệ nội dung.
+
+---
+
+# 9. Giao diện chính — Living Audio Stage
+
+Không thiết kế SYNCBEAT như một dashboard quản trị.
+
+Toàn bộ giao diện phải mang cảm giác một sân khấu âm thanh sống động.
+
+Sân khấu chiếm khoảng 85–90% diện tích màn hình.
+
+Phong cách:
+
+- Premium Consumer Electronics.
+- Apple Music.
+- Spotify.
+- Modern DJ Studio.
+- Cinematic 3D Product Showcase.
+
+Không gian có:
+
+- Sàn màu graphite phản chiếu nhẹ.
+- Bệ đặt loa.
+- Ánh sáng ambient.
+- Spotlight.
+- LED RGB.
+- Màn hình LED phía sau.
+- Audio waveform.
+- Hiệu ứng bloom có kiểm soát.
+- Vật liệu kim loại và vải lưới loa.
+- Bóng tiếp xúc chân thực.
+- Camera chuyển động mềm mại.
+
+Mục tiêu là tạo cảm giác người dùng đang sở hữu một hệ thống âm thanh ngoài đời thật bên trong ứng dụng.
+
+### Bố cục tham khảo
+
+```text
+┌─────────────────────────────────────────────┐
+│ SYNCBEAT      ● 3 loa đang phát         ⚙  │
+│                                             │
+│              SÂN KHẤU 3D                    │
+│                                             │
+│     JBL        MARSHALL        SONY         │
+│                                             │
+│          Live Audio Visualizer              │
+│                                             │
+│  + Thêm loa     ▶ Phát      Đồng bộ         │
+│                                             │
+│  Nguồn âm thanh        Âm lượng ━━━━━━━     │
+└─────────────────────────────────────────────┘
+```
+
+Không sử dụng sidebar lớn hoặc nhiều tab không cần thiết.
+
+Chỉ có ba hành động chính luôn xuất hiện:
+
+**Thêm loa — Phát nhạc — Đồng bộ.**
+
+Các chức năng nâng cao được đặt trong popover, contextual panel hoặc cài đặt.
+
+---
+
+# 10. Dynamic Speaker Stage
+
+Sân khấu phải phản ánh đúng số lượng thiết bị người dùng đã thêm.
+
+| Số loa | Bố trí |
+|---|---|
+| 0 | Sân khấu trống và nút thêm loa |
+| 1 | Một loa ở chính giữa |
+| 2 | Hai loa đối xứng |
+| 3 | Một loa ở giữa và hai loa hai bên |
+| 4 | Bốn vị trí cân đối |
+| 5+ | Mở rộng bố cục thích ứng nếu được hỗ trợ |
+
+Khi thêm loa mới:
+
+- Mô hình xuất hiện với hiệu ứng fade-in.
+- Sân khấu tự điều chỉnh bố cục.
+- Camera tự mở rộng góc nhìn.
+- Các loa hiện có di chuyển mềm mại tới vị trí mới.
+- Audio Engine không bị gián đoạn.
+
+Khi mất kết nối:
+
+- Loa chuyển sang màu xám.
+- Ánh sáng riêng của loa giảm.
+- Hiển thị biểu tượng cảnh báo.
+- Có nút thử kết nối lại.
+- Các loa còn lại tiếp tục hoạt động.
+
+Khi loại bỏ loa, dừng renderer tương ứng và giải phóng tài nguyên an toàn.
+
+---
+
+# 11. Speaker Asset Registry
+
+Xây dựng hệ thống nhận diện tên và ánh xạ thiết bị với mô hình GLB phù hợp.
+
+Thư viện hướng đến:
+
+| Hãng | Dòng sản phẩm |
+|---|---|
+| JBL | Flip, Charge, GO, Xtreme, Boombox, PartyBox |
+| Marshall | Emberton, Middleton, Kilburn, Stockwell, Acton, Stanmore, Woburn |
+| Sony | SRS-XB, ULT, X-Series |
+| Harman Kardon | Onyx Studio, Aura Studio, Go + Play |
+| Bose | SoundLink |
+| Soundcore | Motion, Boom và các dòng phổ biến |
+| LG | XBOOM |
+| Khác | Edifier, Xiaomi, Creative, Logitech |
+
+Mỗi asset cần có metadata:
+
+```text
+assetId
+brand
+model
+nameAliases
+modelPath
+dimensions
+scale
+orientation
+materials
+animationCapabilities
+license
+source
+```
+
+Nếu không nhận diện được model:
+
+1. Sử dụng mô hình phổ thông gần nhất.
+2. Hiển thị tên thiết bị thật.
+3. Cho phép người dùng chọn lại hình dạng loa.
+
+Không bắt buộc phải có tất cả mô hình chính xác ngay trong MVP.
+
+Ưu tiên xây dựng các mẫu loa 3D chất lượng cao và có giấy phép phù hợp.
+
+Không tải tất cả asset cùng lúc. Áp dụng lazy loading, caching, texture compression và LOD.
+
+---
+
+# 12. Tương tác trực tiếp với loa
+
+Khi người dùng bấm vào một mô hình, hiển thị bảng điều khiển nhỏ bên cạnh loa.
+
+Thông tin:
+
+- Tên thiết bị.
+- Trạng thái kết nối.
+- Âm lượng riêng.
+- Mute/Unmute.
+- Test Sound.
+- Độ trễ.
+- Vai trò kênh âm thanh.
+- Loại bỏ thiết bị.
+
+Cho phép:
+
+- Kéo thả loa trên sân khấu.
+- Xoay camera.
+- Zoom.
+- Chọn loa.
+- Reset vị trí.
+
+Các thao tác di chuyển mô hình chỉ thay đổi bố cục trực quan, không được âm thầm thay đổi gain, độ trễ hoặc vai trò kênh.
+
+Chỉ áp dụng thay đổi âm thanh khi người dùng thực hiện điều khiển tương ứng.
+
+---
+
+# 13. Real-time Audio Visualizer
+
+Visualizer phải sử dụng tín hiệu âm thanh thật.
+
+Tích hợp:
+
+- FFT.
+- RMS.
+- Peak level.
+- Bass energy.
+- Mid-range energy.
+- Treble energy.
+- Peak smoothing.
+
+Khi nhạc phát:
+
+- Màng loa rung theo năng lượng bass.
+- LED thay đổi theo tín hiệu.
+- Waveform phản ánh nguồn nhạc.
+- Spotlight thay đổi nhẹ.
+- Sàn phản chiếu màu sắc.
+- Mỗi loa hiển thị mức tín hiệu đầu ra riêng.
+
+Khi nhạc dừng hoặc thiết bị bị mute, hiệu ứng phải phản ánh trạng thái tương ứng.
+
+Không tạo visualizer bằng dữ liệu ngẫu nhiên để giả vờ đang phát nhạc.
+
+Frontend nhận dữ liệu phổ tần đã tổng hợp với tần suất hợp lý, không cần nhận toàn bộ PCM.
+
+---
+
+# 14. Audio Modes
+
+### Party Mode
+
+Chế độ mặc định.
+
+Mọi loa phát cùng nội dung âm thanh.
+
+### Stereo Mode
+
+Người dùng phân bổ loa thành:
+
+- Left.
+- Right.
+- Stereo.
+
+Thực hiện phân phối kênh âm thanh bằng DSP thật.
+
+### Bass Mode
+
+Tăng cường dải bass bằng EQ.
+
+Có limiter và kiểm soát headroom nhằm hạn chế clipping.
+
+### Cinema Mode
+
+Phân bổ kênh âm thanh theo khả năng của nguồn và thiết bị.
+
+Không gọi đây là Dolby Atmos hoặc hệ thống surround chính hãng nếu chưa có công nghệ tương ứng.
+
+### Chill Mode
+
+Preset EQ nhẹ nhàng.
+
+### Custom Mode
+
+Cho phép tùy chỉnh âm lượng, EQ, kênh và độ trễ từng loa.
+
+Chỉ hiển thị các chế độ đã thực sự triển khai.
+
+---
+
+# 15. Premium Stage Themes
+
+Xây dựng hệ thống sân khấu có thể thay đổi độc lập với Audio Engine.
+
+### Concert Arena
+
+Sân khấu đại nhạc hội với màn hình LED lớn và spotlight.
+
+### Luxury Studio
+
+Phòng nghe nhạc cao cấp với sàn gỗ tối màu, vật liệu sang trọng và ánh sáng vàng.
+
+### Neon Club
+
+Phòng DJ hiện đại với neon tím, xanh cyan và hiệu ứng nhạc điện tử.
+
+### Minimal White
+
+Showroom thiết bị công nghệ màu trắng tối giản.
+
+### Rooftop Party
+
+Sân thượng với đường chân trời thành phố về đêm.
+
+### Beach Party
+
+Bãi biển, hoàng hôn và sân khấu ngoài trời.
+
+MVP chỉ cần hoàn thiện một sân khấu mặc định thật đẹp. Các theme còn lại triển khai sau khi Audio Engine ổn định.
+
+Mọi theme sử dụng chung:
+
+- Device Manager.
+- Audio Engine.
+- Playback State.
+- Speaker Configuration.
+- Calibration Data.
+
+Đổi theme không được làm dừng nhạc.
+
+---
+
+# 16. Party Remote
+
+Tính năng mở rộng cho phép điện thoại điều khiển ứng dụng Windows thông qua mạng Wi-Fi nội bộ.
+
+Quy trình:
+
+1. Người dùng bật Party Remote.
+2. Ứng dụng tạo mã QR.
+3. Điện thoại quét QR.
+4. Xác thực bằng session token.
+5. Mở giao diện điều khiển tối giản.
+
+Điện thoại có thể:
+
+- Phát hoặc tạm dừng.
+- Chỉnh âm lượng tổng.
+- Tắt tiếng từng loa.
+- Chuyển bài trong playlist.
+- Đổi theme.
+
+Không truyền luồng âm thanh lên điện thoại.
+
+Không mở server LAN mặc định. Chỉ kích hoạt khi người dùng chủ động yêu cầu, có thời hạn phiên và khả năng ngắt toàn bộ thiết bị từ xa.
+
+---
+
+# 17. Local Persistence
+
+Sử dụng JSON hoặc SQLite để lưu trữ:
+
+- Danh sách thiết bị đã thêm.
+- Profile dàn loa.
+- Tên tùy chỉnh.
+- Asset được chọn.
+- Âm lượng.
+- Độ trễ.
+- Vị trí trên sân khấu.
+- Vai trò kênh.
+- Kết quả hiệu chỉnh.
+- Chủ đề.
+- Chất lượng đồ họa.
+
+Cho phép lưu nhiều profile:
+
+- Phòng ngủ.
+- Phòng khách.
+- Party.
+- Xem phim.
+- Custom.
+
+Khi khởi động lại, kiểm tra trạng thái thiết bị trước khi khôi phục profile.
+
+Không tự động tuyên bố thiết bị đang kết nối nếu endpoint không còn khả dụng.
+
+---
+
+# 18. Performance Optimization
+
+Ưu tiên Audio Engine hơn đồ họa.
+
+Các chế độ chất lượng:
+
+| Chế độ | Mục tiêu |
+|---|---|
+| Low | Máy cấu hình thấp |
+| Medium | Cân bằng |
+| High | Đồ họa đẹp |
+| Ultra | Hiệu ứng nâng cao |
+| Auto | Tự điều chỉnh theo khả năng phần cứng |
+
+Áp dụng:
+
+- Adaptive pixel ratio.
+- Texture compression.
+- GLB lazy loading.
+- LOD.
+- Frustum culling.
+- Instancing khi phù hợp.
+- Giới hạn shadow resolution.
+- Dynamic post-processing quality.
+- Geometry optimization.
+- GPU resource disposal.
+
+Mục tiêu đồ họa là 60 FPS trên máy có khả năng đáp ứng, không cam kết khi chưa benchmark.
+
+Khi ứng dụng thu nhỏ xuống system tray:
+
+- Giảm hoặc dừng render 3D.
+- Giữ Audio Engine hoạt động.
+- Tiếp tục phát nhạc.
+- Giữ trạng thái kết nối.
+
+Nếu phát hiện audio underrun liên quan đến tải hệ thống, ưu tiên giảm tải đồ họa thay vì hy sinh chất lượng âm thanh.
+
+---
+
+# 19. Error Handling và Compatibility
+
+Xử lý rõ các tình huống:
+
+- Bluetooth chưa bật.
+- Loa chưa ghép đôi.
+- Endpoint không khả dụng.
+- Thiết bị đang bị ứng dụng khác chiếm quyền.
+- Adapter không hỗ trợ tổ hợp loa mong muốn.
+- Mất kết nối trong lúc phát.
+- Audio format không tương thích.
+- Không có micro.
+- Môi trường hiệu chỉnh quá ồn.
+- Nguồn âm thanh không hỗ trợ capture.
+- Native Engine không khởi động được.
+- Local API mất kết nối.
+
+Thông báo phải dễ hiểu bằng tiếng Việt.
+
+Không hiển thị stack trace kỹ thuật trực tiếp cho người dùng thông thường.
+
+Ví dụ:
+
+“Windows chưa cho phép sử dụng loa này cùng với các thiết bị còn lại. Hãy thử kết nối lại hoặc chọn một loa khác.”
+
+Cung cấp Diagnostics Panel trong phần cài đặt nâng cao để phục vụ kiểm thử và sửa lỗi.
+
+---
+
+# 20. Lộ trình triển khai bắt buộc
+
+## M0 — Repository Audit
+
+Đọc mã nguồn, xác định kiến trúc và lập danh sách tính năng:
+
+- Working.
+- Partially Working.
+- Missing.
+- Mock Only.
+- Hardware Verification Required.
+
+## M1 — Native Audio Proof of Concept
+
+Xây dựng khả năng:
+
+- Phát hiện endpoint thật.
+- Mở hai renderer độc lập.
+- Phát tín hiệu thử nghiệm.
+- Phân phối cùng một file nhạc đến hai đầu ra.
+- Điều chỉnh âm lượng riêng.
+
+Đây là milestone quan trọng nhất.
+
+Nếu chưa xác nhận được khả năng phát đa thiết bị, không được dùng giao diện đẹp để che giấu hạn chế đó.
+
+## M2 — Interactive 3D Stage
+
+- Sân khấu mặc định.
+- Mô hình loa động.
+- Device Manager UI.
+- Trạng thái thời gian thực.
+- Điều khiển từng loa.
+- Ba nút chính.
+
+## M3 — Multi-speaker Stability
+
+- Hỗ trợ mục tiêu 2–3 loa.
+- Hotplug.
+- Reconnect.
+- Independent buffer.
+- Error recovery.
+- Chạy thử dài hạn.
+
+## M4 — Smart Sync
+
+- Manual latency.
+- Master clock.
+- Drift monitoring.
+- Adaptive correction.
+- Sync diagnostics.
+
+## M5 — Universal Audio Sources
+
+- Local Music Player.
+- Application Capture.
+- System Capture.
+- Anti-feedback routing.
+- Capability detection.
+
+## M6 — Automatic Calibration
+
+- Microphone selection.
+- Test signal.
+- Relative latency measurement.
+- Compensation.
+- Verification.
+
+## M7 — Premium Experience
+
+- Speaker Asset Registry mở rộng.
+- Real-time visualizer.
+- Audio Modes.
+- Stage Themes.
+- Party Remote.
+
+## M8 — Production Release
+
+- Windows desktop packaging.
+- Installer.
+- System tray.
+- Logging.
+- Documentation.
+- Compatibility matrix.
+- Regression testing.
+- Performance benchmark.
+
+Hoàn thành và kiểm thử từng milestone trước khi chuyển sang milestone tiếp theo.
+
+---
+
+# 21. Testing và Quality Assurance
+
+Xây dựng bộ kiểm thử tự động cho:
+
+- Audio fan-out.
+- Ring buffer.
+- Sample conversion.
+- Volume control.
+- Channel mapping.
+- Latency compensation.
+- Drift simulation.
+- Device state transitions.
+- API authentication.
+- Configuration persistence.
+- Reconnect behavior.
+- Visualizer data mapping.
+
+Tạo bộ tín hiệu và file âm thanh tổng hợp phục vụ kiểm thử.
+
+### Hardware Test Matrix
+
+| Test | Yêu cầu |
+|---|---|
+| T01 | Phát qua một endpoint |
+| T02 | Phát cùng nguồn qua hai endpoint |
+| T03 | Ba loa nếu phần cứng hỗ trợ |
+| T04 | Hai loa Bluetooth khác hãng |
+| T05 | Bluetooth kết hợp USB/AUX |
+| T06 | Âm lượng từng loa độc lập |
+| T07 | Manual latency compensation |
+| T08 | Auto Calibration bằng micro |
+| T09 | Mất kết nối một loa |
+| T10 | Khôi phục kết nối |
+| T11 | Phát liên tục tối thiểu 60 phút |
+| T12 | Chuyển theme trong khi phát |
+| T13 | Thu nhỏ xuống system tray |
+| T14 | Khởi động lại ứng dụng |
+| T15 | Application Audio Capture |
+| T16 | Kiểm tra vòng lặp âm thanh |
+| T17 | Kiểm tra memory leak |
+
+Nếu không có thiết bị thật trong môi trường phát triển, sử dụng mock driver hoặc simulated endpoint cho unit test nhưng đánh dấu rõ đó không phải hardware test.
+
+Tạo công cụ Hardware Diagnostics để người dùng có thể chạy kiểm thử trên máy Windows cá nhân và xuất báo cáo kết quả.
+
+---
+
+# 22. Quy tắc chống hoàn thành giả
+
+Nghiêm cấm:
+
+- Hardcode danh sách loa được kết nối.
+- Tạo thiết bị Bluetooth giả trong production.
+- Hardcode latency.
+- Hiển thị đồng bộ thành công khi chưa có dữ liệu xác nhận.
+- Hiển thị đang phát khi Audio Engine chưa khởi tạo renderer.
+- Sử dụng animation thay cho dữ liệu audio thật.
+- Giả lập Spotify hoặc YouTube đang được capture.
+- Báo hardware test PASS khi chưa có phần cứng.
+- Tạo nút bấm không có chức năng.
+- Che giấu lỗi bằng cách tự động trả về thành công.
+
+Sử dụng các nhãn trạng thái nghiệm thu:
+
+```text
+PASS
+FAIL
+PARTIAL
+NOT TESTED
+HARDWARE REQUIRED
+UNSUPPORTED
+```
+
+Demo Mode chỉ được sử dụng trong môi trường phát triển hoặc khi người dùng chủ động bật, có nhãn nhận diện rõ ràng.
+
+---
+
+# 23. Đóng gói và khởi động
+
+Mục tiêu cuối cùng là ứng dụng có thể sử dụng bằng một biểu tượng Windows duy nhất.
+
+Yêu cầu:
+
+- Native Engine tự khởi động.
+- Frontend tự kết nối với Engine.
+- Kiểm tra health status.
+- Khởi tạo port an toàn.
+- Không yêu cầu người dùng nhập lệnh terminal.
+- Không phụ thuộc hosting đám mây.
+- Có bộ cài Windows hoặc portable build phù hợp.
+- Có icon và splash screen.
+- Có cơ chế thoát ứng dụng an toàn.
+- Giải phóng audio session khi thoát.
+
+Cung cấp script phát triển và script production phù hợp với repository.
+
+Không đánh dấu bộ cài hoạt động nếu chưa build hoặc chưa kiểm thử cài đặt.
+
+---
+
+# 24. Báo cáo sau khi triển khai
+
+Sau mỗi milestone, báo cáo:
+
+1. Tính năng đã hoàn thành.
+2. Các file được thay đổi.
+3. Kết quả build.
+4. Kết quả unit test.
+5. Kết quả integration test.
+6. Kết quả hardware test thực tế.
+7. Lỗi còn tồn tại.
+8. Tính năng chưa được xác nhận.
+9. Hướng dẫn chạy ứng dụng.
+10. Milestone tiếp theo.
+
+Ở báo cáo cuối cùng, cung cấp:
+
+- Kiến trúc thực tế.
+- Danh sách tính năng.
+- Compatibility Matrix.
+- Báo cáo hiệu năng.
+- Báo cáo audio stability.
+- Known Limitations.
+- Hướng dẫn sử dụng bằng tiếng Việt.
+- Đường dẫn bộ cài hoặc bản portable nếu đã tạo thành công.
+
+---
+
+# 25. Chỉ thị thực thi cuối cùng
+
+Hãy bắt đầu trực tiếp từ việc kiểm tra repository hiện có.
+
+Ưu tiên xây dựng Native Audio Engine hoạt động thật và chứng minh khả năng phát cùng nguồn âm thanh qua hai đầu ra độc lập.
+
+Sau đó phát triển sân khấu 3D, mở rộng kết nối, đồng bộ và hoàn thiện trải nghiệm.
+
+Khi một yêu cầu không khả thi do giới hạn Windows hoặc phần cứng, hãy tìm phương án thay thế hợp lý, triển khai phần khả thi và báo cáo trung thực.
+
+Không biến dự án thành một dashboard kỹ thuật phức tạp.
+
+Không để hiệu ứng đồ họa làm ảnh hưởng đến âm thanh.
+
+Hãy xây dựng SYNCBEAT trở thành một ứng dụng mà bất kỳ ai cũng có thể mở lên, thêm những chiếc loa mình đang sở hữu và tận hưởng âm nhạc cùng nhau.
+
+**Different Speakers. One Stage. One Sound.**
