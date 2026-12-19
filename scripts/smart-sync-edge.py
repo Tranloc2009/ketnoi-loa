@@ -23,7 +23,7 @@ async def main():
   if path.endswith('bootstrap'):data['token']='mock-session-token-1234'
   if path.endswith('health'):data.update(engine='syncbeat-native',version='2.2.0',tokenRequired=True)
   if path.endswith('diagnostics'):data.update(branches=[dict(endpointId=x,rendererReady=True,state='READY') for x in outputs])
-  return web.json_response(data,headers=headers)
+  response=web.json_response(data,headers=headers);response.force_close();return response
  app=web.Application();app.router.add_route('*','/{tail:.*}',api)
  ui=web.Application();ui.router.add_get('/',lambda req:web.FileResponse('dist/index.html'));ui.router.add_static('/','dist')
  for a,port in [(ui,3000),(app,48731)]:
@@ -65,6 +65,7 @@ async def main():
   await p.wait_for_timeout(1800)
   assert len(ws_count)==1 and max(packets[-20:])>0.1
   print('PASS synthetic shared tab after FLAC; one socket')
+  context=p.context;other=await context.new_page();await p.close();p=other
   await p.goto('http://127.0.0.1:3000/?native=1&restart=1');await p.get_by_text('WINDOWS NATIVE',exact=False).first.wait_for(timeout=15000)
   assert await p.evaluate('Object.keys(localStorage).some(k=>k.includes("ear:") && JSON.parse(localStorage[k]).Bose===100)')
   print('PASS persisted pair after relaunch')
