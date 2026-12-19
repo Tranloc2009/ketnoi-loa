@@ -302,7 +302,8 @@ public sealed class ProcessLoopbackSource : IDisposable
                             {
                                 _state = NativeSourceState.CAPTURING_SILENCE;
                                 _fanOut.Timeline.MarkSilent();
-                                _fanOut.PushMasterPcm(silenceBuf.AsSpan(0, Math.Min(sampleCount, silenceBuf.Length)), MasterTimeline.MasterSampleRate);
+                                if (silenceBuf.Length < sampleCount) silenceBuf = new float[sampleCount];
+                                _fanOut.PushMasterPcm(silenceBuf.AsSpan(0, sampleCount), MasterTimeline.MasterSampleRate);
                             }
                             else
                             {
@@ -481,7 +482,7 @@ public sealed class ProcessLoopbackSource : IDisposable
     private interface IProcessLoopbackCaptureClient
     {
         [PreserveSig]
-        int GetBuffer(out IntPtr ppData, out int pNumFramesToRead, out int pdwFlags, out long pu64DevicePosition, out long pu64QPCPosition);
+        [PreserveSig] int GetBuffer(out IntPtr ppData, out int pNumFramesToRead, out int pdwFlags, out long pu64DevicePosition, out long pu64QPCPosition);
         [PreserveSig] int ReleaseBuffer(int numFramesRead);
         [PreserveSig] int GetNextPacketSize(out int pNumFramesInNextPacket);
     }
@@ -759,7 +760,7 @@ public sealed class TestSignalSource : IDisposable
     public NativeSourceState State => _state;
     public string? Label => _label;
 
-    public void StartSine(double frequencyHz = 440.0, double durationSec = 5.0, float amplitude = 0.25f)
+    public void StartSine(double frequencyHz = 440.0, double durationSec = 5.0, float amplitude = 0.25f, string? endpointId = null)
     {
         Stop();
         _fanOut.ResetForNewSource();
@@ -789,12 +790,12 @@ public sealed class TestSignalSource : IDisposable
                     buf[i * 2 + 1] = s;
                     phase += phaseInc;
                 }
-                _fanOut.PushMasterPcm(buf.AsSpan(0, frames * 2), sr);
+                _fanOut.PushMasterPcm(buf.AsSpan(0, frames * 2), sr, endpointId);
                 sent += frames;
 
                 double targetMs = sent * 1000.0 / sr;
                 double ahead = targetMs - sw.Elapsed.TotalMilliseconds;
-                if (ahead > 30) Thread.Sleep((int)Math.Min(25, ahead - 15));
+                if (ahead > 0) token.WaitHandle.WaitOne((int)Math.Ceiling(ahead));
             }
             _state = NativeSourceState.FILE_STOPPED;
             _fanOut.Timeline.MarkSilent();
@@ -816,3 +817,4 @@ public sealed class TestSignalSource : IDisposable
 
     public void Dispose() => Stop();
 }
+

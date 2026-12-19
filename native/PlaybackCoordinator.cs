@@ -25,7 +25,9 @@ public sealed record DiagnosticsSnapshotDto(
 /// </summary>
 public sealed class PlaybackCoordinator : IDisposable
 {
-    public const string EngineVersion = "2.0.0";
+    public const string EngineVersion = "2.1.0";
+    private readonly object _webPcmGate = new();
+    private Guid _webPcmSession;
 
     private readonly DeviceManager _devices;
     private readonly AudioFanOutEngine _fanOut;
@@ -119,8 +121,41 @@ public sealed class PlaybackCoordinator : IDisposable
         return true;
     }
 
+    public Guid BeginWebPcm()
+    {
+        lock (_webPcmGate)
+        {
+            StopAllSources();
+            _fanOut.ResetForNewSource();
+            _activeSourceKind = "web-pcm";
+            return _webPcmSession = Guid.NewGuid();
+        }
+    }
+
+    public bool PushWebPcm(Guid session, ReadOnlySpan<float> samples)
+    {
+        lock (_webPcmGate)
+        {
+            if (session == Guid.Empty || session != _webPcmSession) return false;
+            _fanOut.PushMasterPcm(samples, MasterTimeline.MasterSampleRate);
+            return true;
+        }
+    }
+
+    public void EndWebPcm(Guid session)
+    {
+        lock (_webPcmGate)
+        {
+            if (session != _webPcmSession) return;
+            _webPcmSession = Guid.Empty;
+            _activeSourceKind = "none";
+            _fanOut.Timeline.MarkSilent();
+        }
+    }
+
     public void StopAllSources()
     {
+        lock (_webPcmGate) { _webPcmSession = Guid.Empty; }
         _loopback.Stop();
         _flacSource.Stop();
         _testSource.Stop();
@@ -155,11 +190,11 @@ public sealed class PlaybackCoordinator : IDisposable
         return _flacSource.LoadAndPlay(filePath);
     }
 
-    public void StartTestTone(double freqHz = 440.0, double durationSec = 4.0)
+    public void StartTestTone(double freqHz = 440.0, double durationSec = 4.0, string? endpointId = null)
     {
         StopAllSources();
         _activeSourceKind = "test-tone";
-        _testSource.StartSine(freqHz, durationSec);
+        _testSource.StartSine(freqHz, durationSec, endpointId: endpointId);
     }
 
     public void PauseActiveSource()
@@ -185,6 +220,12 @@ public sealed class PlaybackCoordinator : IDisposable
 
         return _activeSourceKind switch
         {
+            "web-pcm" => new SourceStatusDto(
+                Kind: "web-pcm", State: _fanOut.Timeline.HasSignal ? "CAPTURING_WITH_SIGNAL" : "CAPTURING_SILENCE",
+                Label: "Browser PCM → WASAPI", TargetProcessId: null,
+                SourceSampleRateHz: 48000, SourceBitDepth: 32, SourceChannels: 2,
+                PositionSec: 0, DurationSec: 0, HasSignal: _fanOut.Timeline.HasSignal,
+                EchoWarning: false, EchoWarningDetail: null, LastError: null),
             "youtube-process" => new SourceStatusDto(
                 Kind: "youtube-process",
                 State: _loopback.State.ToString(),
@@ -289,3 +330,4 @@ public sealed class PlaybackCoordinator : IDisposable
         _devices.Dispose();
     }
 }
+

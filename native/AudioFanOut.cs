@@ -114,7 +114,9 @@ public sealed class InMemoryAudioSink : IAudioOutputSink
 public sealed class SpeakerBranchProcessor : IDisposable
 {
     private readonly SpscRingBuffer _ring;
-    private readonly StereoResampler _resampler = new();
+    private double _readPhase;
+    private bool _primed;
+    private int _resetRequested;
     private readonly ParametricEqProcessor _speakerEq;
     private readonly SmoothDelayLine _delayLine;
     private readonly IAudioOutputSink _sink;
@@ -238,6 +240,12 @@ public sealed class SpeakerBranchProcessor : IDisposable
         _delayLine.SetDelayMs(Volatile.Read(ref _compensationDelayMs) + Volatile.Read(ref _manualDelayMs));
     }
 
+    public void ResetStream()
+    {
+        _ring.Reset();
+        Interlocked.Exchange(ref _resetRequested, 1);
+    }
+
     public void SetDriftCorrectionPpm(double ppm)
     {
         Volatile.Write(ref _driftPpm, Math.Clamp(ppm, -500.0, 500.0));
@@ -273,30 +281,62 @@ public sealed class SpeakerBranchProcessor : IDisposable
         int outFrames = destinationInterleavedStereo.Length / 2;
         double driftPpm = Volatile.Read(ref _driftPpm);
 
-        // Compute how many Master 48 kHz input frames are needed for this branch output block
-        if (SampleRate == MasterTimeline.MasterSampleRate && Math.Abs(driftPpm) < 1e-6)
+        if (Interlocked.Exchange(ref _resetRequested, 0) != 0)
+        {
+            _readPhase = 0;
+            _primed = false;
+            _delayLine.Clear();
+        }
+
+        bool hardware = _sink is WasapiSpeakerSink;
+        // Real render clocks differ slightly. Maintain a modest queue to absorb jitter.
+        if (hardware)
+        {
+            double targetFrames = MasterTimeline.MasterSampleRate * 0.10;
+            driftPpm = Math.Clamp((_ring.AvailableFrames - targetFrames) * 0.25, -500, 500);
+            Volatile.Write(ref _driftPpm, driftPpm);
+        }
+        double ratio = ((double)MasterTimeline.MasterSampleRate / SampleRate) * (1.0 + driftPpm * 1e-6);
+        int neededFrames = Math.Max((int)Math.Floor(_readPhase + (outFrames - 1) * ratio) + 2,
+                                    (int)Math.Floor(_readPhase + outFrames * ratio));
+        if (hardware && (!_primed || _ring.AvailableFrames < neededFrames))
+        {
+            _primed = _ring.AvailableFrames >= Math.Max(neededFrames, 4800);
+        }
+
+        if (hardware && !_primed)
+        {
+            destinationInterleavedStereo.Clear();
+        }
+        else if (SampleRate == MasterTimeline.MasterSampleRate && Math.Abs(driftPpm) < 1e-6 && _readPhase == 0)
         {
             _ring.Read(destinationInterleavedStereo);
         }
         else
         {
-            double ratio = ((double)MasterTimeline.MasterSampleRate / SampleRate) * (1.0 + driftPpm * 1e-6);
-            int neededInSamples = Math.Max(4, ((int)Math.Ceiling(outFrames * ratio) + 4) * 2);
-            if (_pullScratch.Length < neededInSamples)
+            int need = neededFrames * 2;
+            if (_pullScratch.Length < need) _pullScratch = new float[need];
+            var input = _pullScratch.AsSpan(0, need);
+            int available = _ring.Peek(input) / 2;
+            if (available < neededFrames)
             {
-                _pullScratch = new float[neededInSamples];
+                destinationInterleavedStereo.Clear();
             }
-            var inSpan = _pullScratch.AsSpan(0, neededInSamples);
-            _ring.Read(inSpan);
-            int produced = _resampler.Resample(
-                inSpan,
-                MasterTimeline.MasterSampleRate,
-                SampleRate,
-                destinationInterleavedStereo,
-                driftPpm);
-            if (produced < destinationInterleavedStereo.Length)
+            else
             {
-                destinationInterleavedStereo.Slice(produced).Clear();
+                double phase = _readPhase;
+                for (int i = 0; i < outFrames; i++)
+                {
+                    int frame = (int)phase;
+                    float frac = (float)(phase - frame);
+                    int j = frame * 2;
+                    destinationInterleavedStereo[i * 2] = input[j] + (input[j + 2] - input[j]) * frac;
+                    destinationInterleavedStereo[i * 2 + 1] = input[j + 1] + (input[j + 3] - input[j + 1]) * frac;
+                    phase += ratio;
+                }
+                int consumed = (int)phase;
+                _ring.Consume(consumed * 2);
+                _readPhase = phase - consumed;
             }
         }
 
@@ -463,7 +503,7 @@ public sealed class AudioFanOutEngine : IDisposable
         _inputResampler.Reset();
         foreach (var branch in _branches.Values)
         {
-            branch.RingBuffer.Reset();
+            branch.ResetStream();
         }
     }
 
@@ -472,7 +512,7 @@ public sealed class AudioFanOutEngine : IDisposable
     /// Converts to 48 kHz stereo float32 once, applies Master EQ + Master Gain, and fans out
     /// identical samples to every independent speaker ring buffer.
     /// </summary>
-    public void PushMasterPcm(ReadOnlySpan<float> interleavedStereo, int sourceSampleRate)
+    public void PushMasterPcm(ReadOnlySpan<float> interleavedStereo, int sourceSampleRate, string? onlyEndpointId = null)
     {
         if (interleavedStereo.Length < 2) return;
 
@@ -520,7 +560,8 @@ public sealed class AudioFanOutEngine : IDisposable
         // Fan-out identical PCM block to every speaker branch independently
         foreach (var branch in _branches.Values)
         {
-            branch.EnqueueMasterPcm(working);
+            if (onlyEndpointId == null || string.Equals(branch.EndpointId, onlyEndpointId, StringComparison.OrdinalIgnoreCase))
+                branch.EnqueueMasterPcm(working);
         }
     }
 
@@ -535,3 +576,4 @@ public sealed class AudioFanOutEngine : IDisposable
         }
     }
 }
+

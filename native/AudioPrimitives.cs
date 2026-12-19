@@ -118,6 +118,28 @@ public sealed class SpscRingBuffer
         return toRead;
     }
 
+    // Consumer-only lookahead for fractional resampling; unused samples remain queued.
+    public int Peek(Span<float> destination)
+    {
+        long r = Volatile.Read(ref _readSamplePos);
+        long w = Volatile.Read(ref _writeSamplePos);
+        int count = Math.Min(destination.Length, (int)Math.Clamp(w - r, 0, _capacitySamples));
+        int start = (int)(r % _capacitySamples);
+        int first = Math.Min(count, _capacitySamples - start);
+        _buffer.AsSpan(start, first).CopyTo(destination);
+        if (count > first) _buffer.AsSpan(0, count - first).CopyTo(destination.Slice(first));
+        destination.Slice(count).Clear();
+        return count;
+    }
+
+    public void Consume(int samples)
+    {
+        long r = Volatile.Read(ref _readSamplePos);
+        long w = Volatile.Read(ref _writeSamplePos);
+        int count = Math.Clamp(samples, 0, (int)Math.Clamp(w - r, 0, _capacitySamples));
+        Interlocked.CompareExchange(ref _readSamplePos, r + count, r);
+    }
+
     public void Reset()
     {
         long w = Volatile.Read(ref _writeSamplePos);
@@ -475,3 +497,4 @@ public static class PcmHashHelper
         return hash;
     }
 }
+

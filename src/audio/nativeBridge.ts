@@ -330,7 +330,7 @@ export async function selectNativeSource(
   payload:
     | { kind: 'youtube-process'; processId?: number }
     | { kind: 'flac-file'; filePath: string }
-    | { kind: 'test-tone'; frequencyHz?: number; durationSec?: number },
+    | { kind: 'test-tone'; frequencyHz?: number; durationSec?: number; endpointId?: string },
   baseUrl = DEFAULT_NATIVE_LOOPBACK_URL,
 ): Promise<{ ok: boolean; error?: string }> {
   const res = await nativePost<{ ok: boolean; error?: string }>(
@@ -388,4 +388,32 @@ export function subscribeNativeDiagnostics(
   return () => {
     es.close();
   };
+}
+
+
+// The token is sent in the first WebSocket message, never in the URL or logs.
+export async function openNativePcmSocket(baseUrl = DEFAULT_NATIVE_LOOPBACK_URL): Promise<WebSocket> {
+  if (!inMemoryNativeToken && !(await bootstrapNativeSession(baseUrl))) {
+    throw new Error('Không xác thực được Native Engine.');
+  }
+  const socket = new WebSocket(baseUrl.replace(/^http/, 'ws') + '/api/pcm');
+  return new Promise((resolve, reject) => {
+    const fail = () => {
+      window.clearTimeout(timer);
+      socket.close();
+      reject(new Error('Không mở được kênh PCM native. Hãy thoát và mở lại SYNCBEAT.'));
+    };
+    const timer = window.setTimeout(fail, 6000);
+    socket.onopen = () => socket.send(inMemoryNativeToken!);
+    socket.onerror = fail;
+    socket.onclose = fail;
+    socket.onmessage = (event) => {
+      if (event.data !== 'ready') return;
+      window.clearTimeout(timer);
+      socket.onerror = null;
+      socket.onclose = null;
+      socket.onmessage = null;
+      resolve(socket);
+    };
+  });
 }

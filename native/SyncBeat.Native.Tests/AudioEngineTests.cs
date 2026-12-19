@@ -5,6 +5,42 @@ namespace SyncBeat.Native.Tests;
 public class AudioEngineTests
 {
     [Fact]
+    public void TwoDifferentRenderRates_ConsumeSameTimelineWithoutDiscardingLookahead()
+    {
+        using var engine = new AudioFanOutEngine();
+        using var a = new InMemoryAudioSink("a", 48000);
+        using var b = new InMemoryAudioSink("b", 44100);
+        var branchA = engine.AttachBranch(new SpeakerBranchSettings("a", "A"), a);
+        var branchB = engine.AttachBranch(new SpeakerBranchSettings("b", "B"), b);
+        var pcm = Enumerable.Repeat(0.2f, 48002 * 2).ToArray();
+        engine.PushMasterPcm(pcm, 48000);
+        for (int i = 0; i < 100; i++)
+        {
+            a.PullFrames(480);
+            b.PullFrames(441);
+        }
+        Assert.Equal(2, branchA.RingBuffer.AvailableFrames);
+        Assert.InRange(branchB.RingBuffer.AvailableFrames, 1, 3);
+        Assert.True(a.CapturedSamples.Any(x => x > 0.01f));
+        Assert.True(b.CapturedSamples.Any(x => x > 0.01f));
+    }
+
+    [Fact]
+    public void TestToneCanTargetOneEndpointWithoutFeedingTheOther()
+    {
+        using var engine = new AudioFanOutEngine();
+        using var a = new InMemoryAudioSink("a");
+        using var b = new InMemoryAudioSink("b");
+        engine.AttachBranch(new SpeakerBranchSettings("a", "A"), a);
+        engine.AttachBranch(new SpeakerBranchSettings("b", "B"), b);
+        engine.PushMasterPcm(Enumerable.Repeat(0.2f, 960).ToArray(), 48000, "b");
+        a.PullFrames(480);
+        b.PullFrames(480);
+        Assert.All(a.CapturedSamples, x => Assert.Equal(0f, x));
+        Assert.True(b.CapturedSamples.Any(x => x > 0.01f));
+    }
+
+    [Fact]
     public void T01_MasterFanOut_DeliversIdenticalPcmHashToThreeIndependentSinks()
     {
         using var engine = new AudioFanOutEngine();
@@ -190,3 +226,4 @@ public class AudioEngineTests
         Assert.True(maxStep < 0.08f, $"Expected smooth slew without click/pop, got maxStep={maxStep}");
     }
 }
+

@@ -1,4 +1,6 @@
 using System.Net;
+using System.Net.WebSockets;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -32,6 +34,7 @@ public static class Program
     };
 
     private static int _activeSseClients;
+    private static readonly SemaphoreSlim PcmSocketGate = new(1, 1);
 
     public static async Task Main(string[] args)
     {
@@ -195,6 +198,17 @@ public static class Program
                 return;
             }
 
+            if (path == "/api/pcm" && method == "GET" && req.IsWebSocketRequest)
+            {
+                if (origin == null || !AllowedOrigins.Contains(origin))
+                {
+                    await WriteJsonAsync(res, 403, new { error = "Origin required" }, ct);
+                    return;
+                }
+                await HandlePcmSocketAsync(context, coordinator, sessionTokenUtf8, ct);
+                return;
+            }
+
             // 5. Bounded Server-Sent Events stream for real-time telemetry (no polling flood)
             if (path == "/api/events" && method == "GET")
             {
@@ -233,6 +247,59 @@ public static class Program
             // Never leak stack traces or internal file paths
             await WriteJsonAsync(res, 500, new { error = "Internal engine error", code = "INTERNAL_ERROR" }, ct);
         }
+    }
+
+    private static async Task HandlePcmSocketAsync(HttpListenerContext context, PlaybackCoordinator coordinator, byte[] token, CancellationToken ct)
+    {
+        using var socket = (await context.AcceptWebSocketAsync(null)).WebSocket;
+        var data = new byte[32768];
+        Guid session = Guid.Empty;
+        bool ownsGate = false;
+        try
+        {
+            using var authTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            authTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+            var auth = await socket.ReceiveAsync(new ArraySegment<byte>(data), authTimeout.Token);
+            if (auth.MessageType != WebSocketMessageType.Text || !auth.EndOfMessage ||
+                !VerifyToken(Encoding.UTF8.GetString(data, 0, auth.Count), token))
+                return;
+            ownsGate = await PcmSocketGate.WaitAsync(TimeSpan.FromSeconds(3), ct);
+            if (!ownsGate) return;
+            session = coordinator.BeginWebPcm();
+            await socket.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes("ready")), WebSocketMessageType.Text, true, ct);
+            while (socket.State == WebSocketState.Open && !ct.IsCancellationRequested)
+            {
+                int count = 0;
+                WebSocketReceiveResult packet;
+                using var idleTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                idleTimeout.CancelAfter(TimeSpan.FromSeconds(8));
+                do
+                {
+                    if (count == data.Length) return;
+                    packet = await socket.ReceiveAsync(new ArraySegment<byte>(data, count, data.Length - count), idleTimeout.Token);
+                    if (packet.MessageType != WebSocketMessageType.Binary) return;
+                    count += packet.Count;
+                } while (!packet.EndOfMessage);
+                if (count == 0 || count % 8 != 0) return;
+                if (!PushPcmBytes(coordinator, session, data, count)) return;
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (WebSocketException) { }
+        finally
+        {
+            if (session != Guid.Empty) coordinator.EndWebPcm(session);
+            if (ownsGate) PcmSocketGate.Release();
+            socket.Abort();
+        }
+    }
+
+    private static bool PushPcmBytes(PlaybackCoordinator coordinator, Guid session, byte[] data, int count)
+    {
+        var samples = MemoryMarshal.Cast<byte, float>(data.AsSpan(0, count));
+        for (int i = 0; i < samples.Length; i++)
+            samples[i] = float.IsFinite(samples[i]) ? Math.Clamp(samples[i], -1f, 1f) : 0f;
+        return coordinator.PushWebPcm(session, samples);
     }
 
     private static async Task DispatchPostAsync(
@@ -333,7 +400,12 @@ public static class Program
                 }
                 case "test-tone":
                 {
-                    coordinator.StartTestTone(req.FrequencyHz ?? 440.0, req.DurationSec ?? 5.0);
+                    if (req.EndpointId != null && (!coordinator.FanOut.TryGetBranch(req.EndpointId, out var testBranch) || testBranch == null || !testBranch.Sink.IsRunning))
+                    {
+                        await WriteJsonAsync(res, 422, new { ok = false, error = "Loa chưa mở được WASAPI." }, ct);
+                        return;
+                    }
+                    coordinator.StartTestTone(req.FrequencyHz ?? 440.0, req.DurationSec ?? 5.0, req.EndpointId);
                     await WriteJsonAsync(res, 200, new { ok = true, source = coordinator.GetSourceStatus() }, ct);
                     return;
                 }
@@ -525,7 +597,8 @@ public static class Program
 
     private sealed record EndpointIdRequest(string EndpointId);
     private sealed record MasterVolumeRequest(float Volume, bool Muted);
-    private sealed record SelectSourceRequest(string Kind, uint? ProcessId, string? FilePath, double? FrequencyHz, double? DurationSec);
+    private sealed record SelectSourceRequest(string Kind, uint? ProcessId, string? FilePath, double? FrequencyHz, double? DurationSec, string? EndpointId);
     private sealed record SeekRequest(double PositionSec);
     private sealed record ManualSyncRequest(string EndpointId, double ManualDelayMs, double? CompensationDelayMs);
 }
+

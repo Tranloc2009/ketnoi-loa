@@ -261,6 +261,8 @@ type TrackEndedCallback = () => void;
 
 export class SyncBeatWebAudioEngine {
   private ctx: AudioContext | null = null;
+  private pcmTap: AudioWorkletNode | null = null;
+  private pcmSocket: WebSocket | null = null;
   private busInput: GainNode | null = null;
   private preEqAnalyser: AnalyserNode | null = null;
   private bassEQ: BiquadFilterNode | null = null;
@@ -315,7 +317,7 @@ export class SyncBeatWebAudioEngine {
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      this.ctx = new AudioCtx({ latencyHint: 'playback' });
+      this.ctx = new AudioCtx({ latencyHint: 'playback', sampleRate: 48000 });
 
       this.busInput = this.ctx.createGain();
 
@@ -388,6 +390,66 @@ export class SyncBeatWebAudioEngine {
       });
     }
     return this.ctx;
+  }
+
+  public async connectNativePcm(socket: WebSocket, onLost: () => void): Promise<void> {
+    this.disconnectNativePcm();
+    this.pcmSocket = socket;
+    try {
+      const ctx = this.ensureContext();
+      if (ctx.sampleRate !== 48000 || !ctx.audioWorklet || !this.busInput) {
+        throw new Error('Thiết bị không hỗ trợ kênh PCM 48 kHz.');
+      }
+      await ctx.resume();
+      await ctx.audioWorklet.addModule('/syncbeat-pcm-worklet.js');
+      if (socket.readyState !== WebSocket.OPEN || this.pcmSocket !== socket)
+        throw new Error('Kênh PCM đã ngắt.');
+      const tap = new AudioWorkletNode(ctx, 'syncbeat-pcm-tap', {
+        numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2],
+        channelCount: 2, channelCountMode: 'explicit',
+      });
+      tap.port.onmessage = (event: MessageEvent<ArrayBuffer>) => {
+        if (socket.readyState !== WebSocket.OPEN) return;
+        if (socket.bufferedAmount > 65536) {
+          socket.close(); // Do not accumulate seconds of delayed audio.
+          return;
+        }
+        socket.send(event.data);
+      };
+      tap.onprocessorerror = () => socket.close();
+      socket.onclose = () => {
+        if (this.pcmSocket === socket) {
+          this.disconnectNativePcm();
+          onLost();
+        }
+      };
+      this.pcmTap = tap;
+      this.busInput.connect(tap);
+      tap.connect(ctx.destination); // worklet output is always zeros
+    } catch (error) {
+      this.disconnectNativePcm();
+      throw error;
+    }
+  }
+
+  public hasNativePcm(): boolean {
+    return this.pcmSocket?.readyState === WebSocket.OPEN && this.pcmTap !== null;
+  }
+
+  public disconnectNativePcm(): void {
+    if (this.pcmTap) {
+      try { this.busInput?.disconnect(this.pcmTap); } catch { /* already disconnected */ }
+      this.pcmTap.disconnect();
+      this.pcmTap.port.onmessage = null;
+      this.pcmTap.port.close();
+      this.pcmTap = null;
+    }
+    if (this.pcmSocket) {
+      const socket = this.pcmSocket;
+      this.pcmSocket = null;
+      socket.onclose = null;
+      socket.close();
+    }
   }
 
   public getSampleRate(): number {
@@ -599,6 +661,7 @@ export class SyncBeatWebAudioEngine {
   }
 
   public syncSpeakers(speakers: SpeakerConfig[]): void {
+    speakers = speakers.filter((sp) => sp.sourceNamespace !== 'win');
     const incomingIds = new Set(speakers.map((s) => s.id));
     this.speakerConfigs.clear();
     for (const sp of speakers) {
@@ -880,7 +943,7 @@ export class SyncBeatWebAudioEngine {
       let suppressApplied = false;
       try {
         stream = await navigator.mediaDevices.getDisplayMedia({
-          video: true,
+          video: { displaySurface: 'browser' },
           audio: {
             echoCancellation: false,
             noiseSuppression: false,
@@ -891,14 +954,14 @@ export class SyncBeatWebAudioEngine {
         const settings = stream.getAudioTracks()[0]?.getSettings() as
           | (MediaTrackSettings & { suppressLocalAudioPlayback?: boolean })
           | undefined;
-        suppressApplied = Boolean(settings?.suppressLocalAudioPlayback ?? wantsSuppressLocal);
+        suppressApplied = settings?.suppressLocalAudioPlayback === true;
       } catch (firstErr) {
         if (firstErr instanceof Error && firstErr.name === 'NotAllowedError') {
           throw firstErr;
         }
         // Retry without suppressLocalAudioPlayback on browsers that reject it
         stream = await navigator.mediaDevices.getDisplayMedia({
-          video: true,
+          video: { displaySurface: 'browser' },
           audio: {
             echoCancellation: false,
             noiseSuppression: false,
@@ -907,6 +970,12 @@ export class SyncBeatWebAudioEngine {
         });
       }
 
+      const surface = stream.getVideoTracks()[0]?.getSettings().displaySurface;
+      if (surface && surface !== 'browser') {
+        stream.getTracks().forEach((t) => t.stop());
+        return { ok: false, sourceLabel: null, suppressLocalAudioApplied: false,
+          error: 'Hãy chọn Thẻ trình duyệt (YouTube), không chọn toàn màn hình hoặc cửa sổ.' };
+      }
       const audioTracks = stream.getAudioTracks();
       if (audioTracks.length === 0) {
         stream.getTracks().forEach((t) => t.stop());
@@ -919,19 +988,20 @@ export class SyncBeatWebAudioEngine {
         };
       }
 
-      stream.getVideoTracks().forEach((vt) => {
-        vt.stop();
-      });
+      // Keep the selected tab's video track alive (unused); stopping it can terminate sharing.
 
       const source = ctx.createMediaStreamSource(stream);
       if (this.busInput) {
         source.connect(this.busInput);
       }
 
-      audioTracks[0].addEventListener('ended', () => {
-        this.stopBrowserCapture();
-        this.onCaptureEnded?.();
-      });
+      for (const track of stream.getTracks()) {
+        track.addEventListener('ended', () => {
+          if (this.captureStream !== stream) return;
+          this.stopBrowserCapture();
+          this.onCaptureEnded?.();
+        }, { once: true });
+      }
 
       this.captureStream = stream;
       this.captureSource = source;
@@ -1451,6 +1521,7 @@ export class SyncBeatWebAudioEngine {
   }
 
   public dispose(): void {
+    this.disconnectNativePcm();
     this.stopBufferPlayback(false);
     this.stopBrowserCapture();
     this.masterEqChain?.dispose();
@@ -1466,3 +1537,4 @@ export class SyncBeatWebAudioEngine {
     }
   }
 }
+

@@ -73,10 +73,11 @@ import { SyncBeatWebAudioEngine } from './audio/webAudioEngine';
 import {
   DEFAULT_NATIVE_LOOPBACK_URL,
   attachNativeOutput,
-  controlNativePlayback,
   deriveTruthfulSpeakerStatus,
   detachNativeOutput,
   fetchNativeDevices,
+  fetchNativeDiagnostics,
+  openNativePcmSocket,
   makeStableSpeakerEqKey,
   probeWindowsNativeEngine,
   pushEqToNativeEngine,
@@ -247,8 +248,8 @@ export default function App() {
 
   // Keep engine synced with speakers, master volume, and EQ mode
   useEffect(() => {
-    engineRef.current?.syncSpeakers(speakers);
-  }, [speakers]);
+    engineRef.current?.syncSpeakers(nativeStatus.connected ? [] : speakers);
+  }, [speakers, nativeStatus.connected]);
 
   useEffect(() => {
     engineRef.current?.setMasterVolume(masterVolume, masterMuted);
@@ -370,8 +371,7 @@ export default function App() {
       );
       const sourceActive = isPlaying || captureState.active;
       const nativeSourceRunning =
-        nativeDiagnostics?.source?.state === 'Streaming' ||
-        nativeDiagnostics?.source?.state === 'WaitingSignal';
+        ['CAPTURING_WITH_SIGNAL', 'CAPTURING_SILENCE', 'FILE_PLAYING'].includes(nativeDiagnostics?.source?.state ?? '');
 
       setSpeakers((prev) => {
         let changed = false;
@@ -460,6 +460,61 @@ export default function App() {
     [tracks, currentTrackId],
   );
 
+  // Reopen saved/missing endpoints before every new source. Never substitute a
+  // browser/default endpoint for a Windows endpoint ID.
+  const ensureNativeOutputs = useCallback(async (onlyEndpointId?: string) => {
+    const targets = speakers.filter((sp) => sp.sourceNamespace === 'win' && !sp.isDemo && (!onlyEndpointId || sp.endpointId === onlyEndpointId));
+    if (targets.length === 0) {
+      showToast('Hãy thêm loa Windows thật trước khi phát nhạc.');
+      return false;
+    }
+    const snapshot = await fetchNativeDiagnostics(nativeStatus.url);
+    let ready = 0;
+    const failed: string[] = [];
+    for (const sp of targets) {
+      const existing = snapshot?.branches.find((b) => b.endpointId === sp.endpointId);
+      const result = existing?.rendererReady
+        ? { ok: await updateNativeOutput(sp, nativeStatus.url), error: undefined }
+        : await attachNativeOutput(sp, nativeStatus.url);
+      if (result.ok) {
+        ready++;
+        const eq = resolvedSpeakerEqById[sp.id];
+        if (eq) await pushEqToNativeEngine(sp.endpointId, eq, nativeStatus.url);
+      } else failed.push(sp.name + (result.error ? ': ' + result.error : ''));
+    }
+    if (failed.length) showToast('Không mở được: ' + failed.join(', '));
+    return ready > 0 && failed.length === 0;
+  }, [speakers, nativeStatus.url, resolvedSpeakerEqById, showToast]);
+
+  const prepareNativePlayback = useCallback(async () => {
+    if (!nativeStatus.connected) {
+      if (speakers.some((sp) => sp.sourceNamespace === 'win') ||
+          window.location.search.includes('native=1')) {
+        showToast('Native Engine chưa kết nối. Hãy mở lại ứng dụng Windows.');
+        return false;
+      }
+      return true;
+    }
+    const engine = engineRef.current!;
+    try {
+      if (!(await ensureNativeOutputs())) return false;
+      if (!engine.hasNativePcm()) {
+        const socket = await openNativePcmSocket(nativeStatus.url);
+        await engine.connectNativePcm(socket, () => {
+          engine.pauseBuffer();
+          engine.stopBrowserCapture();
+          setIsPlaying(false);
+          setCaptureState((prev) => ({ ...prev, active: false, signalDetected: false }));
+          showToast('Kênh âm thanh WASAPI đã ngắt. Hãy bấm phát lại.');
+        });
+      }
+      return true;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không mở được kênh PCM native.');
+      return false;
+    }
+  }, [nativeStatus.connected, nativeStatus.url, speakers, ensureNativeOutputs, showToast]);
+
   // Select & decode a track from library
   const loadTrackAndPlay = useCallback(
     async (trackId: string, autoPlay: boolean) => {
@@ -467,6 +522,10 @@ export default function App() {
       const track = tracks.find((t) => t.id === trackId);
       if (!engine || !track) return;
 
+      engine.stopBrowserCapture();
+      setCaptureState((prev) => ({ ...prev, active: false, signalDetected: false }));
+      setSourceMode('flac');
+      if (autoPlay && !(await prepareNativePlayback())) return;
       setCurrentTrackId(track.id);
       setPositionSec(0);
       setDurationSec(track.durationSec);
@@ -501,7 +560,7 @@ export default function App() {
         showToast(`Trình duyệt không giải mã được "${track.fileName}".`);
       }
     },
-    [tracks, showToast],
+    [tracks, showToast, prepareNativePlayback],
   );
 
   const handleNextTrack = useCallback(() => {
@@ -541,6 +600,7 @@ export default function App() {
       }
     });
     engine.setOnCaptureEnded(() => {
+      engine.disconnectNativePcm();
       setCaptureState((prev) => ({
         ...prev,
         active: false,
@@ -553,9 +613,12 @@ export default function App() {
   }, [repeatMode, currentTrackId, loadTrackAndPlay, handleNextTrack]);
 
   // Load built-in real PCM reference track so users can hear audio & see real FFT immediately
-  const handleLoadReferenceTrack = useCallback(() => {
+  const handleLoadReferenceTrack = useCallback(async () => {
     const engine = engineRef.current;
     if (!engine) return;
+    engine.stopBrowserCapture();
+    setCaptureState((prev) => ({ ...prev, active: false, signalDetected: false }));
+    if (!(await prepareNativePlayback())) return;
     const buf = engine.loadSynthesizedReferenceTrack(24);
     const meta: FlacTrackMetadata = {
       id: 'syncbeat-pcm-reference',
@@ -587,7 +650,7 @@ export default function App() {
     setIsPlaying(true);
     setLibraryOpen(false);
     showToast('Đang phát bản thử âm thanh PCM thật để kiểm tra loa và EQ.');
-  }, [showToast]);
+  }, [showToast, prepareNativePlayback]);
 
   // Import local FLAC / WAV / MP3 files (with real binary metadata & embedded cover parsing!)
   const handleImportFileList = useCallback(
@@ -669,6 +732,10 @@ export default function App() {
       }
 
       setTracks((prev) => [...prev, ...added]);
+      engine.stopBrowserCapture();
+      setCaptureState((prev) => ({ ...prev, active: false, signalDetected: false }));
+      engine.pauseBuffer();
+      setIsPlaying(false);
       setSourceMode('flac');
       const first = added[0];
       if (first) {
@@ -684,8 +751,10 @@ export default function App() {
               t.id === first.id ? { ...t, durationSec: decoded.duration } : t,
             ),
           );
-          engine.playBuffer(0);
-          setIsPlaying(true);
+          if (await prepareNativePlayback()) {
+            engine.playBuffer(0);
+            setIsPlaying(true);
+          } else return;
         } catch {
           showToast(`Đã import ${added.length} bài (một số định dạng cần giải mã native).`);
           return;
@@ -693,16 +762,14 @@ export default function App() {
       }
       showToast(`Đã import ${added.length} bài hát vào thư viện cục bộ.`);
     },
-    [showToast],
+    [showToast, nativeStatus.connected, prepareNativePlayback],
   );
 
   // YouTube Browser Capture start/stop (prefers Windows Native Process Loopback when connected)
   const handleToggleBrowserCapture = useCallback(async () => {
     const engine = engineRef.current!;
     if (captureState.active) {
-      if (nativeStatus.connected && nativeStatus.processLoopbackSupported) {
-        await controlNativePlayback('stop', undefined, nativeStatus.url);
-      }
+      engine.disconnectNativePcm();
       engine.stopBrowserCapture();
       setCaptureState((prev) => ({
         ...prev,
@@ -722,36 +789,17 @@ export default function App() {
       setIsPlaying(false);
     }
 
-    // Native Windows Process Loopback path (Win 10 Build 20348+ / Win 11)
-    if (nativeStatus.connected && nativeStatus.processLoopbackSupported) {
-      const nativeRes = await selectNativeSource(
-        { kind: 'youtube-process' },
-        nativeStatus.url,
-      );
-      if (nativeRes.ok) {
-        setCaptureState({
-          active: true,
-          signalDetected: false,
-          sourceLabel: 'Windows Process Loopback (Chrome/Edge)',
-          browserHint: detectBrowserHint(),
-          error: null,
-          echoGuardTipVisible: true,
-          suppressLocalAudioApplied: false,
-        });
-        setIsPlaying(true);
-        showToast('Đã bật Windows Process Loopback — âm thanh trình duyệt đang phân phối tới các loa WASAPI.');
-        return;
-      }
-      if (nativeRes.error) {
-        showToast(`${nativeRes.error} Đang chuyển sang thu thẻ trình duyệt (Web Fallback).`);
-      }
-    }
-
+    // Tab capture supplies a single PCM stream to the native fan-out, including Windows 10.
     const res = await engine.startBrowserCapture();
     setOutputFormat(engine.getOutputFormatInfo());
     if (!res.ok) {
       setCaptureState((prev) => ({ ...prev, active: false, error: res.error }));
       if (res.error) showToast(res.error);
+      return;
+    }
+
+    if (!(await prepareNativePlayback())) {
+      engine.stopBrowserCapture();
       return;
     }
 
@@ -768,14 +816,12 @@ export default function App() {
     showToast(
       res.suppressLocalAudioApplied
         ? 'Đã kết nối âm thanh từ thẻ trình duyệt (đã tự tắt âm gốc chống vang).'
-        : 'Đã kết nối âm thanh từ thẻ trình duyệt. Hãy tắt tiếng tab YouTube gốc để tránh vang.',
+        : 'Đã kết nối âm thanh từ thẻ trình duyệt. Nếu nghe vang, kiểm tra tùy chọn chia sẻ âm thanh của thẻ.',
     );
   }, [
     captureState.active,
     isPlaying,
-    nativeStatus.connected,
-    nativeStatus.processLoopbackSupported,
-    nativeStatus.url,
+    prepareNativePlayback,
     showToast,
   ]);
 
@@ -789,10 +835,12 @@ export default function App() {
 
     if (isPlaying) {
       engine.pauseBuffer();
+      engine.disconnectNativePcm();
       setIsPlaying(false);
       return;
     }
 
+    if (!(await prepareNativePlayback())) return;
     if (engine.hasLoadedBuffer()) {
       engine.playBuffer(positionSec);
       setOutputFormat(engine.getOutputFormatInfo());
@@ -810,6 +858,7 @@ export default function App() {
     handleToggleBrowserCapture,
     loadTrackAndPlay,
     handleLoadReferenceTrack,
+    prepareNativePlayback,
   ]);
 
   // Speaker CRUD & real DSP updates
@@ -1353,8 +1402,24 @@ export default function App() {
             onResetDelay={handleResetDelay}
             onOpenEq={(sid) => handleOpenEqForTarget(sid)}
             onTestSound={(sid) => {
-              engineRef.current?.playTestChime(sid);
-              showToast(`Đang phát âm thanh kiểm tra qua ${selectedSpeaker.customName || selectedSpeaker.name}.`);
+              if (nativeStatus.connected && selectedSpeaker.sourceNamespace === 'win') {
+                void (async () => {
+                  const engine = engineRef.current!;
+                  engine.pauseBuffer();
+                  engine.stopBrowserCapture();
+                  engine.disconnectNativePcm();
+                  setIsPlaying(false);
+                  setCaptureState((prev) => ({ ...prev, active: false, signalDetected: false }));
+                  if (!(await ensureNativeOutputs(selectedSpeaker.endpointId))) return;
+                  const result = await selectNativeSource({ kind: 'test-tone', endpointId: selectedSpeaker.endpointId, frequencyHz: 440, durationSec: 2 }, nativeStatus.url);
+                  showToast(result.ok ? 'Đang thử riêng loa ' + selectedSpeaker.name : result.error ?? 'Không phát được âm thử.');
+                })();
+              } else if (selectedSpeaker.sourceNamespace === 'win') {
+                showToast('Native Engine chưa kết nối.');
+              } else {
+                engineRef.current?.playTestChime(sid);
+                showToast('Đang phát âm thanh kiểm tra qua ' + selectedSpeaker.name);
+              }
             }}
             onRemove={handleRemoveSpeaker}
           />
@@ -1468,7 +1533,7 @@ export default function App() {
                 type="button"
                 role="tab"
                 aria-selected={sourceMode === 'youtube'}
-                onClick={() => setSourceMode('youtube')}
+                onClick={() => { if (sourceMode === 'flac' && isPlaying) { engineRef.current?.pauseBuffer(); engineRef.current?.disconnectNativePcm(); setIsPlaying(false); } setSourceMode('youtube'); }}
                 className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
                   sourceMode === 'youtube'
                     ? 'bg-[#E89A3C] text-[#0B0D10]'
@@ -1481,7 +1546,7 @@ export default function App() {
                 type="button"
                 role="tab"
                 aria-selected={sourceMode === 'flac'}
-                onClick={() => setSourceMode('flac')}
+                onClick={() => { if (captureState.active) void handleToggleBrowserCapture(); setSourceMode('flac'); }}
                 className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
                   sourceMode === 'flac'
                     ? 'bg-[#E89A3C] text-[#0B0D10]'
@@ -1507,9 +1572,9 @@ export default function App() {
                     {captureState.active
                       ? captureState.suppressLocalAudioApplied
                         ? 'Đã tự tắt âm thanh gốc của tab đang thu để tránh vang kép.'
-                        : 'Hãy tắt tiếng tab YouTube gốc (hoặc không gán loa mặc định Windows) để tránh vang kép.'
-                      : nativeStatus.connected && nativeStatus.processLoopbackSupported
-                        ? 'Sẵn sàng Windows Process Loopback — bấm "Thu âm trình duyệt" và phát YouTube.'
+                        : 'Nếu âm thanh gốc vẫn phát, kiểm tra tùy chọn chia sẻ âm thanh của thẻ.'
+                      : nativeStatus.connected
+                        ? 'Chọn thẻ YouTube trong cùng trình duyệt và bật Chia sẻ âm thanh. PCM sẽ phát qua tất cả loa WASAPI.'
                         : 'Mở YouTube như bình thường, sau đó bấm "Thu âm trình duyệt".'}
                   </p>
                 </div>
@@ -1806,9 +1871,7 @@ export default function App() {
         onDiscover={async () => {
           if (nativeStatus.connected) {
             const winDevices = await fetchNativeDevices(nativeStatus.url);
-            if (winDevices.length > 0) {
-              return { devices: winDevices, permissionNote: null };
-            }
+            return { devices: winDevices, permissionNote: winDevices.length ? null : 'Windows chưa có endpoint âm thanh Active. Kiểm tra Bluetooth.' };
           }
           return engineRef.current!.discoverOutputDevices();
         }}
@@ -1826,7 +1889,9 @@ export default function App() {
         onSetManualDelay={handleSetManualDelay}
         onResetAllDelays={handleResetAllDelays}
         onRunAutoCalibration={(onProgress, signal) =>
-          engineRef.current!.runMicrophoneCalibration(speakers, onProgress, signal)
+          nativeStatus.connected
+            ? Promise.resolve({ ok: false, measurements: [], error: 'Hiệu chỉnh micro tự động chưa hỗ trợ WASAPI. Dùng chỉnh delay thủ công.' })
+            : engineRef.current!.runMicrophoneCalibration(speakers, onProgress, signal)
         }
         onApplyMeasurements={handleApplyMeasurements}
       />
@@ -1906,3 +1971,4 @@ export default function App() {
     </div>
   );
 }
+
