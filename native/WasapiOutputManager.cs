@@ -172,7 +172,7 @@ public sealed class DeviceManager : IDisposable
     {
         string lower = label.ToLowerInvariant();
         if (lower.Contains("bluetooth") || lower.Contains("jbl") || lower.Contains("marshall") ||
-            lower.Contains("sony") || lower.Contains("bose") || lower.Contains("harman") ||
+            lower.Contains("sony") || lower.Contains("srs-") || lower.Contains("bose") || lower.Contains("harman") ||
             lower.Contains("anker") || lower.Contains("soundcore") || lower.Contains("airpods") ||
             lower.Contains("stereo") || lower.Contains("hands-free"))
             return "bluetooth";
@@ -268,7 +268,7 @@ public sealed class WasapiSpeakerSink : IAudioOutputSink
                     if (e.Exception is COMException comEx && comEx.HResult == AUDCLNT_E_DEVICE_INVALIDATED)
                     {
                         _lastError = "AUDCLNT_E_DEVICE_INVALIDATED: Thiết bị đã ngắt kết nối hoặc thay đổi định dạng.";
-                        branch.MarkDisconnected(_lastError);
+                        branch.MarkDisconnected(_lastError, stopSink: false);
                     }
                     else
                     {
@@ -355,3 +355,4 @@ public sealed class WasapiSpeakerSink : IAudioOutputSink
         }
     }
 }
+

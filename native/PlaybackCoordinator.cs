@@ -25,7 +25,10 @@ public sealed record DiagnosticsSnapshotDto(
 /// </summary>
 public sealed class PlaybackCoordinator : IDisposable
 {
-    public const string EngineVersion = "2.1.0";
+    public const string EngineVersion = "2.1.1";
+    private readonly object _outputGate = new();
+    private readonly Dictionary<string, SpeakerBranchSettings> _desiredOutputs = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Timer _recoveryTimer;
     private readonly object _webPcmGate = new();
     private Guid _webPcmSession;
 
@@ -47,31 +50,74 @@ public sealed class PlaybackCoordinator : IDisposable
         _flacSource = new FlacFileSource(_fanOut);
         _testSource = new TestSignalSource(_fanOut);
 
+        // Never stop or initialize WASAPI on an IMMNotificationClient callback.
+        // Reconcile the actual live endpoint states on a serialized worker instead.
         _notifications = new EndpointNotificationService(
-            onDeviceStateChanged: (deviceId, newState) =>
-            {
-                if (_fanOut.TryGetBranch(deviceId, out var branch) && branch != null)
-                {
-                    if (!string.Equals(newState, "Active", StringComparison.OrdinalIgnoreCase) &&
-                        !string.Equals(newState, "Added", StringComparison.OrdinalIgnoreCase))
-                    {
-                        branch.MarkDisconnected($"Thiết bị chuyển sang trạng thái {newState}.");
-                    }
-                }
-            },
-            onDeviceRemoved: deviceId =>
-            {
-                if (_fanOut.TryGetBranch(deviceId, out var branch) && branch != null)
-                {
-                    branch.MarkDisconnected("Thiết bị âm thanh đã bị rút/ngắt kết nối.");
-                }
-            },
-            onDefaultChanged: _ =>
-            {
-                // Intentionally never override or hijack attached per-speaker endpoints when OS default changes
-            });
-
+            onDeviceStateChanged: (_, _) => { },
+            onDeviceRemoved: _ => { },
+            onDefaultChanged: _ => { });
         _devices.RegisterNotifications(_notifications);
+        _recoveryTimer = new Timer(_ => ReconcileOutputs(), null, 1500, 1500);
+    }
+
+    private void ReconcileOutputs()
+    {
+        if (!Monitor.TryEnter(_outputGate)) return;
+        try
+        {
+            if (_disposed) return;
+            foreach (var settings in _desiredOutputs.Values.ToArray())
+            {
+                try { OpenOrRecoverOutput(settings); }
+                catch (Exception ex)
+                {
+                    if (_fanOut.TryGetBranch(settings.EndpointId, out var branch) && branch != null)
+                        branch.MarkError(ex.Message);
+                }
+            }
+        }
+        finally { Monitor.Exit(_outputGate); }
+    }
+
+    private (bool Ok, SpeakerBranchDiagnostics? Branch, string? Error) OpenOrRecoverOutput(SpeakerBranchSettings settings)
+    {
+        var dev = _devices.TryGetDevice(settings.EndpointId);
+        if (dev == null)
+        {
+            if (_fanOut.TryGetBranch(settings.EndpointId, out var missing) && missing != null &&
+                missing.State != SpeakerBranchState.DISCONNECTED)
+                missing.MarkDisconnected("Endpoint Windows không còn tồn tại.");
+            return (false, null, "Không tìm thấy endpoint âm thanh này trên Windows.");
+        }
+
+        try
+        {
+            if (dev.State != NAudio.CoreAudioApi.DeviceState.Active)
+            {
+                if (_fanOut.TryGetBranch(settings.EndpointId, out var offline) && offline != null &&
+                    offline.State != SpeakerBranchState.DISCONNECTED)
+                    offline.MarkDisconnected($"Thiết bị chuyển sang trạng thái {dev.State}.");
+                return (false, null, $"Endpoint hiện {dev.State}; tự thử lại khi Active.");
+            }
+
+            if (_fanOut.TryGetBranch(settings.EndpointId, out var current) &&
+                current != null && current.Sink.IsRunning &&
+                current.State != SpeakerBranchState.ERROR && current.State != SpeakerBranchState.DISCONNECTED)
+            {
+                var existing = current.GetDiagnostics();
+                return (true, existing, null);
+            }
+
+            var branch = _fanOut.RecoverBranch(settings, () =>
+            {
+                var sink = new WasapiSpeakerSink(dev!);
+                dev = null; // ownership transfers to sink
+                return sink;
+            });
+            var diag = branch.GetDiagnostics();
+            return (diag.RendererReady, diag, diag.LastError);
+        }
+        finally { dev?.Dispose(); }
     }
 
     public DeviceManager Devices => _devices;
@@ -79,47 +125,46 @@ public sealed class PlaybackCoordinator : IDisposable
 
     public (bool Ok, SpeakerBranchDiagnostics? Branch, string? Error) AttachOutput(SpeakerBranchSettings settings)
     {
-        var dev = _devices.TryGetDevice(settings.EndpointId);
-        if (dev == null)
+        lock (_outputGate)
         {
-            return (false, null, "Không tìm thấy endpoint âm thanh này trên Windows.");
+            if (_disposed) return (false, null, "Engine đã đóng.");
+            _desiredOutputs[settings.EndpointId] = settings;
+            if (_fanOut.TryGetBranch(settings.EndpointId, out var branch) && branch != null)
+                branch.UpdateSettings(settings);
+            return OpenOrRecoverOutput(settings);
         }
-
-        string label = string.IsNullOrWhiteSpace(settings.FriendlyName)
-            ? dev.FriendlyName
-            : settings.FriendlyName;
-        var resolvedSettings = settings with { FriendlyName = label };
-
-        var sink = new WasapiSpeakerSink(dev);
-        var branch = _fanOut.AttachBranch(resolvedSettings, sink);
-        var diag = branch.GetDiagnostics();
-        return (diag.RendererReady, diag, diag.LastError);
     }
 
-    public bool DetachOutput(string endpointId) => _fanOut.DetachBranch(endpointId);
+    public bool DetachOutput(string endpointId)
+    {
+        lock (_outputGate)
+        {
+            bool removed = _desiredOutputs.Remove(endpointId);
+            return _fanOut.DetachBranch(endpointId) || removed;
+        }
+    }
 
     public bool UpdateOutput(string endpointId, float? volume, bool? muted, string? channelRole, double? manualDelayMs, double? compensationDelayMs)
     {
-        if (!_fanOut.TryGetBranch(endpointId, out var branch) || branch == null) return false;
-        var diag = branch.GetDiagnostics();
-        branch.UpdateSettings(new SpeakerBranchSettings(
-            EndpointId: endpointId,
-            FriendlyName: diag.FriendlyName,
-            Volume: volume ?? 0.85f,
-            Muted: muted ?? (diag.State == "MUTED"),
-            ChannelRole: channelRole ?? "stereo",
-            ManualDelayMs: manualDelayMs ?? diag.AppliedDelayMs,
-            CompensationDelayMs: compensationDelayMs ?? 0.0
-        ));
-        return true;
+        lock (_outputGate)
+        {
+            if (!_desiredOutputs.TryGetValue(endpointId, out var old)) return false;
+            var settings = old with {
+                Volume = volume ?? old.Volume,
+                Muted = muted ?? old.Muted,
+                ChannelRole = channelRole ?? old.ChannelRole,
+                ManualDelayMs = manualDelayMs ?? old.ManualDelayMs,
+                CompensationDelayMs = compensationDelayMs ?? old.CompensationDelayMs
+            };
+            _desiredOutputs[endpointId] = settings;
+            if (_fanOut.TryGetBranch(endpointId, out var branch) && branch != null)
+                branch.UpdateSettings(settings);
+            return true;
+        }
     }
 
     public bool UpdateManualDelay(string endpointId, double manualDelayMs, double? compensationDelayMs = null)
-    {
-        if (!_fanOut.TryGetBranch(endpointId, out var branch) || branch == null) return false;
-        branch.UpdateDelay(manualDelayMs, compensationDelayMs);
-        return true;
-    }
+        => UpdateOutput(endpointId, null, null, null, manualDelayMs, compensationDelayMs);
 
     public Guid BeginWebPcm()
     {
@@ -322,12 +367,18 @@ public sealed class PlaybackCoordinator : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _recoveryTimer.Dispose();
         StopAllSources();
         _loopback.Dispose();
         _flacSource.Dispose();
         _testSource.Dispose();
-        _fanOut.Dispose();
-        _devices.Dispose();
+        lock (_outputGate)
+        {
+            _desiredOutputs.Clear();
+            _fanOut.Dispose();
+            _devices.Dispose();
+        }
     }
 }
+
 

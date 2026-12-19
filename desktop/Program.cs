@@ -20,6 +20,7 @@ namespace SyncBeat.Desktop;
 internal static class Program
 {
     internal const string UiUrl = "http://127.0.0.1:3000/?native=1";
+    internal const string ExpectedNativeVersion = "2.1.1";
     internal const string NativeHealthUrl = "http://127.0.0.1:48731/api/health";
 
     [STAThread]
@@ -141,7 +142,10 @@ internal sealed class SyncBeatTrayContext : ApplicationContext
 
     private async Task<bool> StartNativeIfNeededAsync()
     {
-        if (await CheckNativeHealthAsync()) return true;
+        var existingVersion = await GetNativeVersionAsync();
+        if (existingVersion == Program.ExpectedNativeVersion) return true;
+        if (existingVersion != null)
+            throw new InvalidOperationException($"Native Engine cũ ({existingVersion}) còn chạy. Hãy thoát toàn bộ SYNCBEAT cũ rồi mở bản {Program.ExpectedNativeVersion}.");
 
         var binary = Path.Combine(AppContext.BaseDirectory, "native", "SyncBeat.Native.exe");
         if (!File.Exists(binary))
@@ -196,18 +200,22 @@ internal sealed class SyncBeatTrayContext : ApplicationContext
         return false;
     }
 
-    private static async Task<bool> CheckNativeHealthAsync()
+    private static async Task<bool> CheckNativeHealthAsync() => await GetNativeVersionAsync() == Program.ExpectedNativeVersion;
+
+    private static async Task<string?> GetNativeVersionAsync()
     {
         try
         {
             using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(1) };
             using var response = await client.GetAsync(Program.NativeHealthUrl);
-            if (!response.IsSuccessStatusCode) return false;
+            if (!response.IsSuccessStatusCode) return null;
             using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
             return json.RootElement.TryGetProperty("engine", out var engine)
-                && engine.GetString() == "syncbeat-native";
+                && engine.GetString() == "syncbeat-native"
+                && json.RootElement.TryGetProperty("version", out var version)
+                ? version.GetString() : null;
         }
-        catch { return false; }
+        catch { return null; }
     }
 
     private void WriteLog(string message)
@@ -292,3 +300,4 @@ internal static class BrowserAppWindow
         }
     }
 }
+

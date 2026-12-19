@@ -5,6 +5,29 @@ namespace SyncBeat.Native.Tests;
 public class AudioEngineTests
 {
     [Fact]
+    public void ReconnectOnlyReplacesFailedOutputAndPreservesOtherOutput()
+    {
+        using var engine = new AudioFanOutEngine();
+        var sonySettings = new SpeakerBranchSettings("sony", "Sony", Volume: 0.5f, ManualDelayMs: 25);
+        var boseSettings = new SpeakerBranchSettings("bose", "Bose");
+        using var sony = new InMemoryAudioSink("sony", 48000);
+        using var bose = new InMemoryAudioSink("bose", 44100);
+        var oldSony = engine.AttachBranch(sonySettings, sony);
+        var oldBose = engine.AttachBranch(boseSettings, bose);
+        oldSony.MarkDisconnected("Unplugged");
+        var recovered = engine.RecoverBranch(sonySettings, () => new InMemoryAudioSink("sony", 48000));
+        Assert.NotSame(oldSony, recovered);
+        Assert.True(recovered.Sink.IsRunning);
+        Assert.Equal(25.0, recovered.GetDiagnostics().AppliedDelayMs);
+        Assert.Same(oldBose, engine.RecoverBranch(boseSettings, () => throw new Exception("Healthy output must not restart")));
+        engine.PushMasterPcm(Enumerable.Repeat(0.2f, 9600).ToArray(), 48000);
+        ((InMemoryAudioSink)recovered.Sink).PullFrames(4800);
+        bose.PullFrames(4000);
+        Assert.True(((InMemoryAudioSink)recovered.Sink).CapturedSamples.Any(x => x > 0.01f));
+        Assert.True(bose.CapturedSamples.Any(x => x > 0.01f));
+    }
+
+    [Fact]
     public void TwoDifferentRenderRates_ConsumeSameTimelineWithoutDiscardingLookahead()
     {
         using var engine = new AudioFanOutEngine();
@@ -226,4 +249,5 @@ public class AudioEngineTests
         Assert.True(maxStep < 0.08f, $"Expected smooth slew without click/pop, got maxStep={maxStep}");
     }
 }
+
 

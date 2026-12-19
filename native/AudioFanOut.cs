@@ -198,12 +198,12 @@ public sealed class SpeakerBranchProcessor : IDisposable
         }
     }
 
-    public void MarkDisconnected(string reason)
+    public void MarkDisconnected(string reason, bool stopSink = true)
     {
         _runtimeError = reason;
         _state = SpeakerBranchState.DISCONNECTED;
         _hasSignal = false;
-        try { _sink.Stop(); } catch { /* ignore */ }
+        if (stopSink) { try { _sink.Stop(); } catch { /* ignore */ } }
     }
 
     public void MarkError(string reason)
@@ -471,6 +471,17 @@ public sealed class AudioFanOutEngine : IDisposable
         }
     }
 
+    // Called by the serialized output lifecycle worker. Healthy outputs are never
+    // restarted; a failed output alone is replaced, retaining its saved EQ.
+    public SpeakerBranchProcessor RecoverBranch(SpeakerBranchSettings settings, Func<IAudioOutputSink> createSink)
+    {
+        if (_branches.TryGetValue(settings.EndpointId, out var existing) &&
+            existing.Sink.IsRunning && existing.State != SpeakerBranchState.DISCONNECTED &&
+            existing.State != SpeakerBranchState.ERROR)
+            return existing;
+        return AttachBranch(settings, createSink());
+    }
+
     public SpeakerBranchProcessor AttachBranch(SpeakerBranchSettings settings, IAudioOutputSink sink)
     {
         DetachBranch(settings.EndpointId);
@@ -576,4 +587,5 @@ public sealed class AudioFanOutEngine : IDisposable
         }
     }
 }
+
 
