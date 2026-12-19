@@ -25,8 +25,10 @@ import {
 import type { CalibrationMeasurement } from '../types/syncbeat';
 
 /**
- * Reusable real-time multi-band Biquad EQ chain with smooth parameter updates
- * (zero clicks/pops when dragging points or toggling bypass).
+ * Reusable real-time multi-band Biquad EQ chain with:
+ * - 15 ms smooth parameter updates while dragging frequency/gain/Q
+ * - Double-buffered A/B filter slots with 20 ms smooth crossfade when adding/removing/changing
+ *   filter types so structural chain updates never cause clicks or pops.
  */
 class WebAudioEqChain {
   public readonly input: GainNode;
@@ -34,8 +36,13 @@ class WebAudioEqChain {
   private readonly preampNode: GainNode;
   private readonly wetGain: GainNode;
   private readonly dryGain: GainNode;
+  private readonly slotAGain: GainNode;
+  private readonly slotBGain: GainNode;
   private readonly ctx: AudioContext;
-  private filterNodes: BiquadFilterNode[] = [];
+  private slotANodes: BiquadFilterNode[] = [];
+  private slotBNodes: BiquadFilterNode[] = [];
+  private activeSlot: 'A' | 'B' = 'A';
+  private cleanupTimer: number | null = null;
   private activeBandSignature = '';
 
   constructor(ctx: AudioContext) {
@@ -45,16 +52,22 @@ class WebAudioEqChain {
     this.preampNode = ctx.createGain();
     this.wetGain = ctx.createGain();
     this.dryGain = ctx.createGain();
+    this.slotAGain = ctx.createGain();
+    this.slotBGain = ctx.createGain();
 
-    // Default clean pass-through (wet = 1, dry = 0, 0 filters)
     this.wetGain.gain.value = 1;
     this.dryGain.gain.value = 0;
+    this.slotAGain.gain.value = 1;
+    this.slotBGain.gain.value = 0;
 
     this.input.connect(this.dryGain);
     this.dryGain.connect(this.output);
 
     this.input.connect(this.preampNode);
-    this.preampNode.connect(this.wetGain);
+    // Initial pass-through on active Slot A
+    this.preampNode.connect(this.slotAGain);
+    this.slotAGain.connect(this.wetGain);
+    this.slotBGain.connect(this.wetGain);
     this.wetGain.connect(this.output);
   }
 
@@ -73,14 +86,15 @@ class WebAudioEqChain {
     const signature = enabledBands.map((b) => `${b.id}:${b.type}`).join('|');
 
     if (signature !== this.activeBandSignature) {
-      this.rebuildChain(enabledBands, now);
+      this.crossfadeToNewChain(enabledBands, now);
       this.activeBandSignature = signature;
     } else {
       // Fast zero-allocation real-time parameter smoothing while dragging points
+      const activeNodes = this.activeSlot === 'A' ? this.slotANodes : this.slotBNodes;
       const nyquist = this.ctx.sampleRate * 0.49;
       for (let i = 0; i < enabledBands.length; i++) {
         const band = enabledBands[i];
-        const node = this.filterNodes[i];
+        const node = activeNodes[i];
         if (!node) continue;
         node.frequency.setTargetAtTime(
           Math.max(20, Math.min(nyquist, band.frequency)),
@@ -93,55 +107,117 @@ class WebAudioEqChain {
     }
   }
 
-  private rebuildChain(enabledBands: EqBand[], now: number): void {
-    // Disconnect old filter graph cleanly
-    try {
-      this.preampNode.disconnect();
-    } catch {
-      // ignore
-    }
-    for (const n of this.filterNodes) {
+  private crossfadeToNewChain(enabledBands: EqBand[], now: number): void {
+    const nextSlot: 'A' | 'B' = this.activeSlot === 'A' ? 'B' : 'A';
+    const nextGain = nextSlot === 'A' ? this.slotAGain : this.slotBGain;
+    const prevGain = nextSlot === 'A' ? this.slotBGain : this.slotAGain;
+    const oldNextNodes = nextSlot === 'A' ? this.slotANodes : this.slotBNodes;
+
+    // Clean any stale nodes sitting in the target (inactive) slot
+    for (const n of oldNextNodes) {
       try {
         n.disconnect();
       } catch {
         // ignore
       }
     }
-    this.filterNodes = [];
 
+    const newNodes: BiquadFilterNode[] = [];
     if (enabledBands.length === 0) {
-      this.preampNode.connect(this.wetGain);
-      return;
+      this.preampNode.connect(nextGain);
+    } else {
+      const nyquist = this.ctx.sampleRate * 0.49;
+      let prev: AudioNode = this.preampNode;
+      for (const band of enabledBands) {
+        const bq = this.ctx.createBiquadFilter();
+        bq.type = mapEqTypeToWebAudio(band.type);
+        bq.frequency.setValueAtTime(Math.max(20, Math.min(nyquist, band.frequency)), now);
+        bq.Q.setValueAtTime(Math.max(0.1, Math.min(18, band.q)), now);
+        bq.gain.setValueAtTime(filterUsesGain(band.type) ? band.gainDb : 0, now);
+        prev.connect(bq);
+        prev = bq;
+        newNodes.push(bq);
+      }
+      prev.connect(nextGain);
     }
 
-    const nyquist = this.ctx.sampleRate * 0.49;
-    let prev: AudioNode = this.preampNode;
-    for (const band of enabledBands) {
-      const bq = this.ctx.createBiquadFilter();
-      bq.type = mapEqTypeToWebAudio(band.type);
-      bq.frequency.setValueAtTime(Math.max(20, Math.min(nyquist, band.frequency)), now);
-      bq.Q.setValueAtTime(Math.max(0.1, Math.min(18, band.q)), now);
-      bq.gain.setValueAtTime(filterUsesGain(band.type) ? band.gainDb : 0, now);
-      prev.connect(bq);
-      prev = bq;
-      this.filterNodes.push(bq);
+    if (nextSlot === 'A') {
+      this.slotANodes = newNodes;
+    } else {
+      this.slotBNodes = newNodes;
     }
-    prev.connect(this.wetGain);
+
+    // 20 ms linear equal-gain crossfade prevents clicks/pops during filter insertion/removal
+    const fadeSec = 0.02;
+    nextGain.gain.cancelScheduledValues(now);
+    prevGain.gain.cancelScheduledValues(now);
+    nextGain.gain.setValueAtTime(nextGain.gain.value, now);
+    prevGain.gain.setValueAtTime(prevGain.gain.value, now);
+    nextGain.gain.linearRampToValueAtTime(1, now + fadeSec);
+    prevGain.gain.linearRampToValueAtTime(0, now + fadeSec);
+
+    const retiringSlot = this.activeSlot;
+    this.activeSlot = nextSlot;
+
+    if (this.cleanupTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(this.cleanupTimer);
+    }
+    if (typeof window !== 'undefined') {
+      this.cleanupTimer = window.setTimeout(() => {
+        const retiringNodes = retiringSlot === 'A' ? this.slotANodes : this.slotBNodes;
+        const retiringGain = retiringSlot === 'A' ? this.slotAGain : this.slotBGain;
+        for (const n of retiringNodes) {
+          try {
+            n.disconnect();
+          } catch {
+            // ignore
+          }
+        }
+        try {
+          if (retiringNodes.length === 0) {
+            this.preampNode.disconnect(retiringGain);
+          }
+        } catch {
+          // ignore
+        }
+        if (retiringSlot === 'A') this.slotANodes = [];
+        else this.slotBNodes = [];
+        this.cleanupTimer = null;
+      }, 45);
+    }
   }
 
   public dispose(): void {
+    if (this.cleanupTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(this.cleanupTimer);
+      this.cleanupTimer = null;
+    }
     try {
       this.input.disconnect();
       this.preampNode.disconnect();
+      this.slotAGain.disconnect();
+      this.slotBGain.disconnect();
       this.wetGain.disconnect();
       this.dryGain.disconnect();
       this.output.disconnect();
-      for (const n of this.filterNodes) n.disconnect();
+      for (const n of this.slotANodes) n.disconnect();
+      for (const n of this.slotBNodes) n.disconnect();
     } catch {
       // ignore
     }
-    this.filterNodes = [];
+    this.slotANodes = [];
+    this.slotBNodes = [];
   }
+}
+
+export interface BranchRuntimeSnapshot {
+  id: string;
+  endpointId: string;
+  rendererReady: boolean;
+  routingMode: 'own-sink' | 'routed-to-default' | 'demo' | 'error';
+  hasSignal: boolean;
+  peakLevel: number;
+  lastError: string | null;
 }
 
 interface SpeakerBranch {
@@ -165,6 +241,9 @@ interface SpeakerBranch {
   audioEl: HTMLAudioElement | null;
   routedToOwnSink: boolean;
   feedsDefaultDest: boolean;
+  routingMode: 'own-sink' | 'routed-to-default' | 'demo' | 'error';
+  lastError: string | null;
+  lastLevel: number;
 }
 
 export interface LiveSpectrumSnapshot {
@@ -447,7 +526,18 @@ export class SyncBeatWebAudioEngine {
     const supportsSink = SyncBeatWebAudioEngine.supportsSinkRouting();
     try {
       const all = await navigator.mediaDevices.enumerateDevices();
-      const outputs = all.filter((d) => d.kind === 'audiooutput');
+      const rawOutputs = all.filter((d) => d.kind === 'audiooutput');
+      // Deduplicate Chrome/Edge 'communications' alias so two logical aliases aren't counted as two speakers
+      const seenLabels = new Set<string>();
+      const outputs = rawOutputs.filter((d) => {
+        if (d.deviceId === 'communications') return false;
+        const norm = (d.label || '').replace(/^(Default|Communications)\s*-\s*/i, '').trim().toLowerCase();
+        if (norm && seenLabels.has(norm) && d.deviceId !== 'default') {
+          return false;
+        }
+        if (norm) seenLabels.add(norm);
+        return true;
+      });
 
       const missingLabels = outputs.length > 0 && outputs.every((d) => !d.label);
       const devices: DiscoveredEndpoint[] = outputs.map((d, idx) => {
@@ -458,6 +548,7 @@ export class SyncBeatWebAudioEngine {
             : `Thiết bị đầu ra ${idx + 1}`);
         return {
           endpointId: d.deviceId,
+          sourceNamespace: 'web',
           label,
           connectionType: inferConnectionType(label),
           isDefault: d.deviceId === 'default' || idx === 0,
@@ -594,6 +685,13 @@ export class SyncBeatWebAudioEngine {
         audioEl: null,
         routedToOwnSink: false,
         feedsDefaultDest: false,
+        routingMode: cfg.isDemo
+          ? 'demo'
+          : cfg.endpointId === 'default'
+            ? 'routed-to-default'
+            : 'routed-to-default',
+        lastError: null,
+        lastLevel: 0,
       };
       this.branches.set(cfg.id, branch);
 
@@ -633,19 +731,30 @@ export class SyncBeatWebAudioEngine {
       };
       audioEl.autoplay = true;
       audioEl.srcObject = dest.stream;
-      if (typeof audioEl.setSinkId === 'function') {
-        await audioEl.setSinkId(endpointId);
-        await audioEl.play().catch(() => {
-          // Will play on next gesture
-        });
-        branch.analyser.connect(dest);
-        branch.streamDest = dest;
-        branch.audioEl = audioEl;
-        branch.routedToOwnSink = true;
+      if (typeof audioEl.setSinkId !== 'function') {
+        branch.routedToOwnSink = false;
+        branch.routingMode = 'routed-to-default';
+        branch.lastError = 'Trình duyệt không hỗ trợ setSinkId — đang phát qua loa mặc định.';
         this.rebalanceDefaultDestination();
+        return;
       }
-    } catch {
+
+      // Strictly verify BOTH setSinkId() AND audioEl.play() before reporting own-sink routing
+      await audioEl.setSinkId(endpointId);
+      await audioEl.play();
+
+      branch.analyser.connect(dest);
+      branch.streamDest = dest;
+      branch.audioEl = audioEl;
+      branch.routedToOwnSink = true;
+      branch.routingMode = 'own-sink';
+      branch.lastError = null;
+      this.rebalanceDefaultDestination();
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'Không mở được sink đầu ra.';
       branch.routedToOwnSink = false;
+      branch.routingMode = 'error';
+      branch.lastError = `setSinkId/play thất bại (${detail}). Kiểm tra quyền âm thanh trình duyệt hoặc dùng Windows Native Engine.`;
       this.rebalanceDefaultDestination();
     }
   }
@@ -655,19 +764,21 @@ export class SyncBeatWebAudioEngine {
     let connectedDefaultCount = 0;
 
     for (const branch of this.branches.values()) {
-      const shouldFeedDefault =
+      const canFeedDefault =
         !branch.routedToOwnSink &&
+        branch.routingMode !== 'error' &&
         (connectedDefaultCount === 0 || (!branch.isDemo && branch.endpointId === 'default'));
 
-      if (shouldFeedDefault && !branch.feedsDefaultDest && connectedDefaultCount === 0) {
+      if (canFeedDefault && !branch.feedsDefaultDest && connectedDefaultCount === 0) {
         try {
           branch.analyser.connect(this.ctx.destination);
           branch.feedsDefaultDest = true;
+          if (!branch.isDemo) branch.routingMode = 'routed-to-default';
           connectedDefaultCount++;
         } catch {
           // Already connected
         }
-      } else if (!shouldFeedDefault && branch.feedsDefaultDest) {
+      } else if (!canFeedDefault && branch.feedsDefaultDest) {
         try {
           branch.analyser.disconnect(this.ctx.destination);
         } catch {
@@ -678,6 +789,24 @@ export class SyncBeatWebAudioEngine {
         connectedDefaultCount++;
       }
     }
+  }
+
+  public getBranchRuntimeSnapshots(): Record<string, BranchRuntimeSnapshot> {
+    const out: Record<string, BranchRuntimeSnapshot> = {};
+    for (const [id, b] of this.branches.entries()) {
+      const rendererReady =
+        b.routingMode !== 'error' && (b.routedToOwnSink || b.feedsDefaultDest || b.isDemo);
+      out[id] = {
+        id: b.id,
+        endpointId: b.endpointId,
+        rendererReady,
+        routingMode: b.routingMode,
+        hasSignal: this.telemetry.hasSignal && b.lastLevel > 0.01,
+        peakLevel: b.lastLevel,
+        lastError: b.lastError,
+      };
+    }
+    return out;
   }
 
   private applyChannelMatrix(branch: SpeakerBranch, role: ChannelRole, now: number): void {
@@ -722,10 +851,11 @@ export class SyncBeatWebAudioEngine {
     }
   }
 
-  // --- Browser YouTube Audio Capture ---
+  // --- Browser YouTube Audio Capture (Web Fallback with suppressLocalAudioPlayback detection) ---
   public async startBrowserCapture(): Promise<{
     ok: boolean;
     sourceLabel: string | null;
+    suppressLocalAudioApplied: boolean;
     error: string | null;
   }> {
     this.stopBrowserCapture();
@@ -733,6 +863,7 @@ export class SyncBeatWebAudioEngine {
       return {
         ok: false,
         sourceLabel: null,
+        suppressLocalAudioApplied: false,
         error:
           'Trình duyệt không hỗ trợ thu âm thẻ (hãy dùng Chrome/Edge hoặc ứng dụng Windows Native).',
       };
@@ -740,14 +871,41 @@ export class SyncBeatWebAudioEngine {
 
     try {
       const ctx = this.ensureContext();
-      const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: true,
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false,
-        },
-      });
+      const supportedConstraints =
+        (navigator.mediaDevices.getSupportedConstraints?.() as Record<string, boolean> | undefined) ??
+        {};
+      const wantsSuppressLocal = 'suppressLocalAudioPlayback' in supportedConstraints;
+
+      let stream: MediaStream;
+      let suppressApplied = false;
+      try {
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          video: true,
+          audio: {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+            ...(wantsSuppressLocal ? { suppressLocalAudioPlayback: true } : {}),
+          } as MediaTrackConstraints,
+        });
+        const settings = stream.getAudioTracks()[0]?.getSettings() as
+          | (MediaTrackSettings & { suppressLocalAudioPlayback?: boolean })
+          | undefined;
+        suppressApplied = Boolean(settings?.suppressLocalAudioPlayback ?? wantsSuppressLocal);
+      } catch (firstErr) {
+        if (firstErr instanceof Error && firstErr.name === 'NotAllowedError') {
+          throw firstErr;
+        }
+        // Retry without suppressLocalAudioPlayback on browsers that reject it
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          video: true,
+          audio: {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+          },
+        });
+      }
 
       const audioTracks = stream.getAudioTracks();
       if (audioTracks.length === 0) {
@@ -755,6 +913,7 @@ export class SyncBeatWebAudioEngine {
         return {
           ok: false,
           sourceLabel: null,
+          suppressLocalAudioApplied: false,
           error:
             'Chưa nhận được kênh âm thanh. Hãy tích vào "Chia sẻ âm thanh thẻ" khi chọn thẻ YouTube.',
         };
@@ -779,6 +938,7 @@ export class SyncBeatWebAudioEngine {
       return {
         ok: true,
         sourceLabel: audioTracks[0].label || 'Thẻ trình duyệt (YouTube)',
+        suppressLocalAudioApplied: suppressApplied,
         error: null,
       };
     } catch (err) {
@@ -786,7 +946,7 @@ export class SyncBeatWebAudioEngine {
         err instanceof Error && err.name === 'NotAllowedError'
           ? 'Bạn đã hủy chia sẻ âm thanh trình duyệt.'
           : 'Không thể bắt đầu thu âm từ trình duyệt. Vui lòng thử lại trên Chrome hoặc Edge.';
-      return { ok: false, sourceLabel: null, error: msg };
+      return { ok: false, sourceLabel: null, suppressLocalAudioApplied: false, error: msg };
     }
   }
 
@@ -1055,20 +1215,46 @@ export class SyncBeatWebAudioEngine {
     chirpBuffer.getChannelData(0).set(chirpData);
 
     const micSource = ctx.createMediaStreamSource(micStream);
-    const recorder = ctx.createScriptProcessor(4096, 1, 1);
     const silentGain = ctx.createGain();
     silentGain.gain.value = 0;
 
     let capturing: Float32Array[] = [];
     let isCapturing = false;
-    recorder.onaudioprocess = (ev) => {
-      if (!isCapturing) return;
-      const input = ev.inputBuffer.getChannelData(0);
-      capturing.push(new Float32Array(input));
-    };
+    let captureNode: AudioNode;
+    let workletBlobUrl: string | null = null;
 
-    micSource.connect(recorder);
-    recorder.connect(silentGain);
+    // Prefer modern AudioWorkletNode; only fall back to ScriptProcessor if AudioWorklet unavailable
+    if (ctx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+      const workletCode = `
+        class SyncBeatMicTap extends AudioWorkletProcessor {
+          process(inputs) {
+            const ch = inputs[0]?.[0];
+            if (ch && ch.length) this.port.postMessage(new Float32Array(ch));
+            return true;
+          }
+        }
+        registerProcessor('syncbeat-mic-tap', SyncBeatMicTap);
+      `;
+      workletBlobUrl = URL.createObjectURL(
+        new Blob([workletCode], { type: 'application/javascript' }),
+      );
+      await ctx.audioWorklet.addModule(workletBlobUrl);
+      const workletNode = new AudioWorkletNode(ctx, 'syncbeat-mic-tap');
+      workletNode.port.onmessage = (ev: MessageEvent<Float32Array>) => {
+        if (isCapturing && ev.data) capturing.push(ev.data);
+      };
+      captureNode = workletNode;
+    } else {
+      const recorder = ctx.createScriptProcessor(4096, 1, 1);
+      recorder.onaudioprocess = (ev) => {
+        if (!isCapturing) return;
+        capturing.push(new Float32Array(ev.inputBuffer.getChannelData(0)));
+      };
+      captureNode = recorder;
+    }
+
+    micSource.connect(captureNode);
+    captureNode.connect(silentGain);
     silentGain.connect(ctx.destination);
 
     const rawMeasurements: CalibrationMeasurement[] = [];
@@ -1078,13 +1264,33 @@ export class SyncBeatWebAudioEngine {
         if (signal.aborted) {
           throw new DOMException('Aborted', 'AbortError');
         }
+
+        const branch = this.branches.get(sp.id);
+        const canRouteExplicitly =
+          (branch && branch.routedToOwnSink && branch.streamDest !== null) ||
+          (!sp.isDemo && sp.endpointId === 'default');
+
+        // NEVER route a non-default speaker to ctx.destination and misattribute default speaker delay to it!
+        if (!canRouteExplicitly) {
+          rawMeasurements.push({
+            speakerId: sp.id,
+            speakerName: sp.customName || sp.name,
+            arrivalMs: 0,
+            snrDb: 0,
+            confidence: 0,
+            rejected: true,
+            reason:
+              'CALIBRATION_UNAVAILABLE: Không định tuyến được đầu ra riêng tới loa này (cần Windows Native hoặc quyền setSinkId).',
+          });
+          continue;
+        }
+
         onProgress('Đang phát tín hiệu kiểm tra...', sp.customName || sp.name);
         capturing = [];
         isCapturing = true;
 
         const src = ctx.createBufferSource();
         src.buffer = chirpBuffer;
-        const branch = this.branches.get(sp.id);
         if (branch && branch.routedToOwnSink && branch.streamDest) {
           src.connect(branch.streamDest);
         } else {
@@ -1127,14 +1333,16 @@ export class SyncBeatWebAudioEngine {
         await new Promise((r) => window.setTimeout(r, 200));
       }
 
-      const filtered = rejectMeasurementOutliers(rawMeasurements, 6);
+      const validCandidates = rawMeasurements.filter((m) => !m.rejected);
+      const unavailable = rawMeasurements.filter((m) => m.rejected);
+      const filtered = [...rejectMeasurementOutliers(validCandidates, 6), ...unavailable];
       const anyValid = filtered.some((m) => !m.rejected);
       return {
         ok: anyValid,
         measurements: filtered,
         error: anyValid
           ? null
-          : 'Không đo được tín hiệu đủ rõ từ micro (môi trường quá ồn hoặc loa tắt tiếng). Hãy thử lại hoặc dùng Manual Sync.',
+          : 'Không có loa nào đủ điều kiện định tuyến riêng hoặc đủ SNR để hiệu chỉnh tự động. Hãy dùng Windows Native Engine hoặc Manual Sync.',
       };
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
@@ -1147,10 +1355,17 @@ export class SyncBeatWebAudioEngine {
       };
     } finally {
       isCapturing = false;
-      recorder.disconnect();
+      try {
+        captureNode.disconnect();
+      } catch {
+        // ignore
+      }
       micSource.disconnect();
       silentGain.disconnect();
       micStream.getTracks().forEach((t) => t.stop());
+      if (workletBlobUrl) {
+        URL.revokeObjectURL(workletBlobUrl);
+      }
     }
   }
 
@@ -1228,6 +1443,7 @@ export class SyncBeatWebAudioEngine {
         sAcc += branch.analyserData[i];
       }
       const level = Math.min(1, (sAcc / (sampleEnd * 255)) * 2.2);
+      branch.lastLevel = level;
       speakerLevels[id] = level;
     }
 

@@ -1,15 +1,23 @@
 import { useState } from 'react';
-import { Monitor, RefreshCw, Save, X } from 'lucide-react';
+import { Monitor, PlayCircle, RefreshCw, Save, X } from 'lucide-react';
 import type {
   AudioModeId,
   AudioOutputFormatInfo,
   GraphicsQuality,
   HardwareTestRow,
+  NativeDiagnosticsSnapshot,
   NativeEngineStatus,
+  RuntimeBackendLabel,
   SpeakerProfilePreset,
   StageThemeId,
 } from '../types/syncbeat';
 import { AUDIO_MODES, STAGE_THEMES } from '../audio/stageThemes';
+import {
+  computeBiquadCoefficients,
+  evaluateBiquadMagnitudeDb,
+  evaluateCompositeResponseDb,
+  createEqBand,
+} from '../audio/parametricEq';
 
 interface SettingsDrawerProps {
   open: boolean;
@@ -21,8 +29,11 @@ interface SettingsDrawerProps {
   profiles: SpeakerProfilePreset[];
   activeProfileId: string;
   nativeStatus: NativeEngineStatus;
+  nativeDiagnostics: NativeDiagnosticsSnapshot | null;
+  runtimeBackend: RuntimeBackendLabel;
   outputFormat: AudioOutputFormatInfo;
   speakerCount: number;
+  acousticVerified: boolean;
   onChangeTheme: (id: StageThemeId) => void;
   onChangeAudioMode: (id: AudioModeId) => void;
   onChangeGraphics: (q: GraphicsQuality) => void;
@@ -51,8 +62,11 @@ export function SettingsDrawer({
   profiles,
   activeProfileId,
   nativeStatus,
+  nativeDiagnostics,
+  runtimeBackend,
   outputFormat,
   speakerCount,
+  acousticVerified,
   onChangeTheme,
   onChangeAudioMode,
   onChangeGraphics,
@@ -63,45 +77,133 @@ export function SettingsDrawer({
 }: SettingsDrawerProps) {
   const [section, setSection] = useState<'general' | 'diagnostics'>('general');
   const [profileName, setProfileName] = useState('');
+  const [dspSelfCheck, setDspSelfCheck] = useState<{
+    verdict: 'PASS' | 'FAIL';
+    runAt: string;
+    evidence: string;
+  } | null>(null);
 
   if (!open) return null;
 
+  const runLiveDspSelfCheck = () => {
+    try {
+      // Real runtime verification of W3C Audio EQ Cookbook across 44.1 / 48 / 96 kHz
+      const rates = [44100, 48000, 96000];
+      let maxErr = 0;
+      for (const sr of rates) {
+        const bell = createEqBand(1000, 6, 0, 'bell', 1.4);
+        const c = computeBiquadCoefficients(bell, sr);
+        const db = evaluateBiquadMagnitudeDb(c, 1000, sr);
+        maxErr = Math.max(maxErr, Math.abs(db - 6.0));
+      }
+      const bands24 = Array.from({ length: 24 }, (_, i) =>
+        createEqBand(30 * Math.pow(1.3, i), i === 10 ? 6 : 0.4, i, 'bell', 1.8),
+      );
+      const composite = evaluateCompositeResponseDb(bands24, [100, 1000, 10000], 48000, 0, false);
+      const allFinite = Array.from(composite).every((v) => Number.isFinite(v));
+      const ok = maxErr < 0.1 && allFinite;
+      setDspSelfCheck({
+        verdict: ok ? 'PASS' : 'FAIL',
+        runAt: new Date().toLocaleTimeString('vi-VN'),
+        evidence: `Bell +6dB @1kHz sai số tối đa ${maxErr.toFixed(4)} dB (44.1/48/96 kHz); 24 dải hữu hạn=${allFinite}.`,
+      });
+    } catch {
+      setDspSelfCheck({
+        verdict: 'FAIL',
+        runAt: new Date().toLocaleTimeString('vi-VN'),
+        evidence: 'Lỗi khi chạy tự kiểm thử Biquad DSP.',
+      });
+    }
+  };
+
+  const nativeStreamingBranches =
+    nativeDiagnostics?.branches.filter((b) => b.rendererReady && b.submittedFrames > 0) ?? [];
+
+  // Truthful evidence-backed Diagnostics matrix — ZERO hardcoded PASS!
   const testMatrix: HardwareTestRow[] = [
     {
-      id: 'T01',
-      title: 'Phát nhạc qua 1 đầu ra âm thanh',
-      verdict: 'PASS',
-      detail: 'Web Audio PCM fan-out hoạt động trực tiếp trên trình duyệt.',
-    },
-    {
-      id: 'T02',
-      title: 'Thu âm thẻ trình duyệt (YouTube Chrome/Edge)',
-      verdict: 'PARTIAL',
-      detail: 'Hỗ trợ thật qua getDisplayMedia; bản Windows Native hỗ trợ WASAPI Process Loopback không cần extension.',
-    },
-    {
-      id: 'T03',
-      title: 'Import và giải mã FLAC 16-bit / 24-bit',
-      verdict: 'PASS',
-      detail: 'Parser binary đọc STREAMINFO/VORBIS_COMMENT/PICTURE và giải mã PCM.',
-    },
-    {
       id: 'T04',
-      title: 'Hai loa Bluetooth khác thương hiệu đồng thời',
-      verdict: 'HARDWARE REQUIRED',
-      detail: 'Phụ thuộc adapter Bluetooth Windows & gói Windows Native Engine.',
+      title: 'Parametric EQ 24 dải (Biquad W3C @44.1/48/96 kHz)',
+      verdict: dspSelfCheck ? dspSelfCheck.verdict : 'NOT TESTED',
+      detail: dspSelfCheck
+        ? dspSelfCheck.evidence
+        : 'Bấm "Tự kiểm thử DSP" bên trên hoặc chạy `npm test` / `dotnet test` để xác minh đáp tuyến thật.',
+      runAt: dspSelfCheck?.runAt ?? null,
+      environment: runtimeBackend,
     },
     {
-      id: 'T05',
-      title: 'Auto Calibration bằng micro & bù trễ',
-      verdict: 'HARDWARE REQUIRED',
-      detail: 'Thuật toán log-chirp & cross-correlation đã kiểm thử đơn vị; cần micro thật để xác nhận phòng nghe.',
+      id: 'T08',
+      title: 'Windows Native WASAPI phát PCM thật (1 loa)',
+      verdict: !nativeStatus.connected
+        ? 'HARDWARE REQUIRED'
+        : nativeStreamingBranches.length >= 1
+          ? 'PASS'
+          : 'NOT TESTED',
+      detail: !nativeStatus.connected
+        ? 'Chưa kết nối Windows Native Engine (127.0.0.1:48731). Cần chạy trên máy Windows bằng START_SYNCBEAT.bat.'
+        : nativeStreamingBranches.length >= 1
+          ? `Đã đẩy ${nativeStreamingBranches[0].submittedFrames} frames thật tới ${nativeStreamingBranches[0].friendlyName}.`
+          : 'Native Engine đã kết nối nhưng chưa có nhánh loa nào đẩy frames thực tế.',
+      environment: nativeStatus.connected ? (nativeStatus.osHint ?? 'Windows') : 'Web Fallback',
     },
     {
-      id: 'T06',
-      title: 'Phát liên tục 60 phút & kiểm tra memory leak',
+      id: 'T09',
+      title: 'Fan-out cùng nguồn PCM tới ≥ 2 đầu ra thật',
+      verdict: !nativeStatus.connected
+        ? 'HARDWARE REQUIRED'
+        : nativeStreamingBranches.length >= 2
+          ? 'PASS'
+          : 'NOT TESTED',
+      detail: !nativeStatus.connected
+        ? 'Cần Windows Native Engine và tối thiểu 2 thiết bị đầu ra âm thanh vật lý.'
+        : nativeStreamingBranches.length >= 2
+          ? `${nativeStreamingBranches.length} nhánh WASAPI độc lập đang cùng nhận Master Stream #${nativeDiagnostics?.masterStreamId}.`
+          : `Hiện có ${nativeStreamingBranches.length} nhánh đang đẩy frames (cần ≥ 2).`,
+    },
+    {
+      id: 'T10',
+      title: 'Thu âm YouTube (Process Loopback / Web Fallback)',
+      verdict: nativeStatus.connected
+        ? nativeStatus.processLoopbackSupported
+          ? nativeDiagnostics?.source.state === 'CAPTURING_WITH_SIGNAL'
+            ? 'PASS'
+            : 'NOT TESTED'
+          : 'UNSUPPORTED'
+        : 'PARTIAL',
+      detail: nativeStatus.connected
+        ? nativeStatus.processLoopbackSupported
+          ? 'Windows hỗ trợ Process Loopback (Build 20348+); trạng thái nguồn hiện tại: ' +
+            (nativeDiagnostics?.source.state ?? 'NOT_SELECTED')
+          : 'Bản Windows hiện tại dưới Build 20348 (ví dụ Win 10 22H2 build 19045) — cần dùng Web Fallback getDisplayMedia.'
+        : 'Web Fallback dùng getDisplayMedia cần bạn xác nhận từng lần; không phải Windows Process Loopback native.',
+    },
+    {
+      id: 'T12',
+      title: 'Giải mã FLAC 16/24-bit streaming & phát thật',
       verdict: 'NOT TESTED',
-      detail: 'Cần chạy soak-test trực tiếp trên máy Windows có kết nối loa thật.',
+      detail:
+        'Binary parser đọc metadata FLAC (STREAMINFO/VORBIS_COMMENT/PICTURE) không thay thế giải mã thực. Cần mở file .flac thật trên máy để kiểm chứng codec Media Foundation / Web Audio.',
+    },
+    {
+      id: 'T16',
+      title: '2 loa Bluetooth khác thương hiệu phát đồng thời',
+      verdict: 'HARDWARE REQUIRED',
+      detail:
+        'Phụ thuộc trực tiếp vào Bluetooth adapter, driver Windows và băng thông A2DP trên máy người dùng. Không thể xác nhận nếu chưa đo trên phần cứng thật.',
+    },
+    {
+      id: 'T17',
+      title: 'Xác nhận đồng bộ Acoustic qua micro phòng thật',
+      verdict: acousticVerified ? 'PASS' : 'HARDWARE REQUIRED',
+      detail: acousticVerified
+        ? 'Đã có phép đo micro hợp lệ gắn đúng endpoint.'
+        : 'Trạng thái đồng bộ acoustic: UNKNOWN (chưa có phép đo micro hợp lệ gắn đúng từng loa).',
+    },
+    {
+      id: 'T14',
+      title: 'Soak-test 60 phút (underrun, drift, bộ nhớ)',
+      verdict: 'NOT TESTED',
+      detail: 'Cần chạy phát nhạc liên tục 60 phút trên máy Windows kèm ghi nhận log phần cứng.',
     },
   ];
 
@@ -161,7 +263,7 @@ export function SettingsDrawer({
             <>
               {/* Audio Mode */}
               <div className="space-y-2.5">
-                <h3 className="text-xs font-medium text-[#A1A6B0]">Chế độ âm thanh (EQ / DSP)</h3>
+                <h3 className="text-xs font-medium text-[#A1A6B0]">Chế độ âm thanh nhanh</h3>
                 <div className="grid grid-cols-2 gap-2">
                   {AUDIO_MODES.map((m) => (
                     <button
@@ -221,7 +323,7 @@ export function SettingsDrawer({
                 </div>
               </div>
 
-              {/* Graphics Quality & Eco Tray Mode */}
+              {/* Graphics Quality & Eco Mode */}
               <div className="space-y-3 pt-2 border-t border-white/8">
                 <h3 className="text-xs font-medium text-[#A1A6B0]">Hiệu năng & Chạy ngầm</h3>
                 <div className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-white/6">
@@ -304,11 +406,11 @@ export function SettingsDrawer({
             </>
           ) : (
             <div className="space-y-5">
-              {/* Native Engine Bridge Status */}
+              {/* Runtime Backend & Native Engine Status */}
               <div className="rounded-xl bg-[#0D1015] border border-white/8 p-4 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[#F4F4F6]">
-                    Windows Native Audio Engine
+                    Chế độ vận hành: <span className="text-[#E89A3C] font-mono">{runtimeBackend}</span>
                   </span>
                   <button
                     type="button"
@@ -316,13 +418,13 @@ export function SettingsDrawer({
                     className="inline-flex items-center gap-1 text-xs text-[#E89A3C] hover:underline"
                   >
                     <RefreshCw className="w-3 h-3" />
-                    Kiểm tra
+                    Kiểm tra Native
                   </button>
                 </div>
                 <p className="text-xs text-[#A1A6B0] leading-relaxed">
                   {nativeStatus.connected
-                    ? `Đã kết nối tại ${nativeStatus.url} (${nativeStatus.osHint ?? 'WASAPI'})`
-                    : 'Đang chạy ở chế độ Web Audio Engine trên trình duyệt. Để bật Windows Application Loopback Capture & nhiều loa Bluetooth độc lập, khởi chạy native/START_SYNCBEAT.bat trên Windows.'}
+                    ? `Đã kết nối Windows Native Engine v${nativeStatus.version ?? '2.0'} tại ${nativeStatus.url} (${nativeStatus.osHint ?? 'WASAPI'}) · Process Loopback: ${nativeStatus.processLoopbackSupported ? 'Hỗ trợ' : 'Không hỗ trợ trên build Windows này'}.`
+                    : 'Đang chạy Web Fallback trên trình duyệt. Để bật WASAPI đa loa độc lập & Windows Process Loopback, nhấp đúp START_SYNCBEAT.bat trên Windows.'}
                 </p>
                 <p className="text-[11px] font-mono tabular-nums text-[#8C929E] pt-1 border-t border-white/8">
                   Đầu ra hiện tại: {outputFormat.label}
@@ -330,13 +432,28 @@ export function SettingsDrawer({
                     ? ` · Base ${outputFormat.baseLatencyMs} ms`
                     : ''}
                 </p>
+                {nativeDiagnostics && (
+                  <p className="text-[11px] font-mono tabular-nums text-[#8C929E]">
+                    Master frames: {nativeDiagnostics.masterFrames} · RMS: {nativeDiagnostics.masterRms.toFixed(3)} · Nhánh WASAPI: {nativeDiagnostics.attachedBranchCount}
+                  </p>
+                )}
               </div>
 
-              {/* Honest Hardware Test Matrix */}
-              <div className="space-y-2">
-                <h3 className="text-xs font-medium text-[#A1A6B0]">
-                  Bảng trạng thái kiểm thử trung thực
-                </h3>
+              {/* Honest Evidence-Backed Test Matrix */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-medium text-[#A1A6B0]">
+                    Ma trận kiểm thử (không có PASS mặc định)
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={runLiveDspSelfCheck}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium bg-white/8 text-[#E4E6EB] hover:bg-white/14 transition-colors whitespace-nowrap"
+                  >
+                    <PlayCircle className="w-3.5 h-3.5 text-[#E89A3C]" />
+                    Tự kiểm thử DSP
+                  </button>
+                </div>
                 <ul className="divide-y divide-white/8 border-t border-b border-white/8">
                   {testMatrix.map((row) => (
                     <li key={row.id} className="py-3 space-y-1">
@@ -344,11 +461,18 @@ export function SettingsDrawer({
                         <span className="font-medium text-[#F4F4F6]">
                           {row.id}. {row.title}
                         </span>
-                        <span className={`font-mono text-[10px] font-semibold shrink-0 ${VERDICT_STYLE[row.verdict]}`}>
+                        <span
+                          className={`font-mono text-[10px] font-semibold shrink-0 ${VERDICT_STYLE[row.verdict]}`}
+                        >
                           {row.verdict}
                         </span>
                       </div>
                       <p className="text-[11px] text-[#8C929E] leading-relaxed">{row.detail}</p>
+                      {row.runAt && (
+                        <p className="text-[10px] font-mono text-[#6F7682]">
+                          Đo lúc {row.runAt} · {row.environment}
+                        </p>
+                      )}
                     </li>
                   ))}
                 </ul>

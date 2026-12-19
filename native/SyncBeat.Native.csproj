@@ -9,6 +9,12 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Remove="SyncBeat.Native.Tests\**" />
+    <EmbeddedResource Remove="SyncBeat.Native.Tests\**" />
+    <None Remove="SyncBeat.Native.Tests\**" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="NAudio" Version="2.2.1" />
     <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
   </ItemGroup>

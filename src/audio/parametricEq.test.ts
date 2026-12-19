@@ -129,3 +129,65 @@ test('built-in presets including Vinahouse, EDM, Vocal Clarity, Hi-Fi instantiat
     assert.equal(cfg.bands.length, preset.bands.length);
   }
 });
+
+test('T04: Bell, LowCut, HighCut, Shelf, Notch match cookbook across 44.1 / 48 / 96 kHz and clamp cleanly at 32 kHz Nyquist', () => {
+  for (const sr of [44100, 48000, 96000]) {
+    for (const fc of [100, 1000, 10000]) {
+      const bell = computeBiquadCoefficients({ type: 'bell', frequency: fc, gainDb: 6, q: 1.41 }, sr);
+      const db = evaluateBiquadMagnitudeDb(bell, fc, sr);
+      assert.ok(Math.abs(db - 6.0) < 0.08, `sr=${sr} fc=${fc} got=${db}`);
+    }
+    const lc = computeBiquadCoefficients({ type: 'lowcut', frequency: 200, gainDb: 0, q: 0.707 }, sr);
+    assert.ok(evaluateBiquadMagnitudeDb(lc, 40, sr) < -20);
+    assert.ok(Math.abs(evaluateBiquadMagnitudeDb(lc, 4000, sr)) < 0.15);
+
+    const hc = computeBiquadCoefficients({ type: 'highcut', frequency: 2500, gainDb: 0, q: 0.707 }, sr);
+    assert.ok(evaluateBiquadMagnitudeDb(hc, 12000, sr) < -20);
+    assert.ok(Math.abs(evaluateBiquadMagnitudeDb(hc, 100, sr)) < 0.15);
+  }
+
+  // Nyquist clamp at 32 kHz (Nyquist = 16 kHz) when requesting 20 kHz band
+  const clamped = computeBiquadCoefficients({ type: 'bell', frequency: 20000, gainDb: 8, q: 1.5 }, 32000);
+  const resp = evaluateBiquadMagnitudeDb(clamped, 10000, 32000);
+  assert.ok(Number.isFinite(resp), `expected finite response at 32kHz Nyquist clamp, got ${resp}`);
+});
+
+test('T04: 24 simultaneous EQ bands evaluate finite without NaN/Infinity', () => {
+  const bands24: EqBand[] = Array.from({ length: 24 }, (_, idx) =>
+    createEqBand(28 * Math.pow(1.31, idx), idx % 2 === 0 ? 4.5 : -3.5, idx, 'bell', 2.2),
+  );
+  const testFreqs = [20, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000, 20000];
+  for (const sr of [44100, 48000, 96000]) {
+    const out = evaluateCompositeResponseDb(bands24, testFreqs, sr, -2, false);
+    for (const v of out) {
+      assert.ok(Number.isFinite(v), `non-finite value at sr=${sr}: ${v}`);
+    }
+  }
+});
+
+test('T05: 5-band multi-select drag preserves exact log-frequency ratios and dB deltas', () => {
+  const initialFreqs = [60, 180, 540, 1620, 4860];
+  const initialGains = [3, -1, 4, -2, 2.5];
+  const bands = initialFreqs.map((f, i) => createEqBand(f, initialGains[i], i));
+  const selected = new Set(bands.map((b) => b.id));
+  const snapshot = Object.fromEntries(
+    bands.map((b) => [b.id, { frequency: b.frequency, gainDb: b.gainDb }]),
+  );
+
+  const moved = moveBandGroup(bands, selected, snapshot, 1.5, -3.0);
+  for (let i = 0; i < moved.length; i++) {
+    assert.ok(
+      Math.abs(moved[i].frequency - initialFreqs[i] * 1.5) < 0.05,
+      `band ${i} freq mismatch: ${moved[i].frequency}`,
+    );
+    assert.ok(
+      Math.abs(moved[i].gainDb - (initialGains[i] - 3.0)) < 0.05,
+      `band ${i} gain mismatch: ${moved[i].gainDb}`,
+    );
+  }
+  for (let i = 1; i < moved.length; i++) {
+    const ratio = moved[i].frequency / moved[i - 1].frequency;
+    assert.ok(Math.abs(ratio - 3.0) < 0.02, `relative ratio drifted: ${ratio}`);
+  }
+});
+

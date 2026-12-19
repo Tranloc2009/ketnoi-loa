@@ -1,3 +1,5 @@
+import type { EqPresetDefinition, ParametricEqConfig } from '../audio/parametricEq';
+
 export type AudioSourceMode = 'youtube' | 'flac';
 
 export type SpeakerConnectionStatus =
@@ -9,6 +11,19 @@ export type SpeakerConnectionStatus =
   | 'MUTED'
   | 'DISCONNECTED'
   | 'ERROR';
+
+export type SpeakerRoutingMode =
+  | 'native-wasapi'
+  | 'own-sink'
+  | 'routed-to-default'
+  | 'demo'
+  | 'error';
+
+export type EndpointNamespace = 'win' | 'web' | 'demo';
+
+export type RuntimeBackendLabel = 'WINDOWS NATIVE' | 'WEB FALLBACK' | 'DEMO';
+
+export type AcousticVerificationStatus = 'UNKNOWN' | 'VERIFIED' | 'UNAVAILABLE';
 
 export type ChannelRole = 'stereo' | 'left' | 'right';
 
@@ -70,6 +85,7 @@ export interface StagePosition {
 export interface SpeakerConfig {
   id: string;
   endpointId: string;
+  sourceNamespace?: EndpointNamespace;
   name: string;
   customName?: string;
   brand: string;
@@ -77,6 +93,9 @@ export interface SpeakerConfig {
   connectionType: 'bluetooth' | 'usb' | 'aux' | 'hdmi' | 'internal' | 'demo';
   assetId: SpeakerShapeId;
   status: SpeakerConnectionStatus;
+  routingMode?: SpeakerRoutingMode;
+  rendererReady?: boolean;
+  submittedFrames?: number;
   volume: number; // 0..1
   muted: boolean;
   channelRole: ChannelRole;
@@ -95,11 +114,14 @@ export interface SpeakerConfig {
 
 export interface DiscoveredEndpoint {
   endpointId: string;
+  sourceNamespace?: EndpointNamespace;
   label: string;
   connectionType: 'bluetooth' | 'usb' | 'aux' | 'hdmi' | 'internal';
   isDefault: boolean;
   kind: 'audiooutput';
   supportsSinkRouting: boolean;
+  sampleRateHz?: number;
+  channels?: number;
 }
 
 export interface FlacTrackMetadata {
@@ -136,6 +158,8 @@ export interface BrowserCaptureState {
   browserHint: string | null;
   error: string | null;
   echoGuardTipVisible: boolean;
+  suppressLocalAudioApplied?: boolean;
+  captureKind?: 'windows-process-loopback' | 'browser-tab-fallback';
 }
 
 export interface VisualizerTelemetry {
@@ -175,8 +199,71 @@ export interface NativeEngineStatus {
   url: string;
   version: string | null;
   osHint: string | null;
+  processLoopbackSupported?: boolean;
+  sessionTokenReady?: boolean;
   lastCheckedAt: number | null;
   error: string | null;
+}
+
+export interface NativeAudioSessionInfo {
+  processId: number;
+  processName: string;
+  displayName: string;
+  isBrowser: boolean;
+  sessionState: string;
+  peakLevel: number;
+}
+
+export interface NativeBranchDiagnostics {
+  endpointId: string;
+  friendlyName: string;
+  state: SpeakerConnectionStatus;
+  sampleRateHz: number;
+  channels: number;
+  rendererReady: boolean;
+  hasSignal: boolean;
+  submittedFrames: number;
+  underrunSamples: number;
+  overrunSamples: number;
+  bufferFillMs: number;
+  appliedDelayMs: number;
+  driftPpm: number;
+  peakLevel: number;
+  isClipping: boolean;
+  activeEqBands: number;
+  lastError: string | null;
+}
+
+export interface NativeDiagnosticsSnapshot {
+  engine: string;
+  version: string;
+  osVersion: string;
+  processLoopbackSupported: boolean;
+  masterStreamId: number;
+  masterSequence: number;
+  masterFrames: number;
+  masterRms: number;
+  masterPeak: number;
+  masterClipping: boolean;
+  activeMasterEqBands: number;
+  attachedBranchCount: number;
+  noOutputWarning: boolean;
+  source: {
+    kind: string;
+    state: string;
+    label: string | null;
+    targetProcessId: number | null;
+    sourceSampleRateHz: number | null;
+    sourceBitDepth: number | null;
+    sourceChannels: number | null;
+    positionSec: number;
+    durationSec: number;
+    hasSignal: boolean;
+    echoWarning: boolean;
+    echoWarningDetail: string | null;
+    lastError: string | null;
+  };
+  branches: NativeBranchDiagnostics[];
 }
 
 export interface HardwareTestRow {
@@ -184,9 +271,10 @@ export interface HardwareTestRow {
   title: string;
   verdict: HardwareTestVerdict;
   detail: string;
+  runAt?: string | null;
+  environment?: string;
+  evidence?: string;
 }
-
-import type { EqPresetDefinition, ParametricEqConfig } from '../audio/parametricEq';
 
 export interface SyncBeatPersistedState {
   sourceMode: AudioSourceMode;

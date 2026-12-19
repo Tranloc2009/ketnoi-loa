@@ -37,6 +37,7 @@ import type {
   DiscoveredEndpoint,
   FlacTrackMetadata,
   GraphicsQuality,
+  NativeDiagnosticsSnapshot,
   NativeEngineStatus,
   RepeatMode,
   SpeakerConfig,
@@ -71,8 +72,19 @@ import {
 import { SyncBeatWebAudioEngine } from './audio/webAudioEngine';
 import {
   DEFAULT_NATIVE_LOOPBACK_URL,
+  attachNativeOutput,
+  controlNativePlayback,
+  deriveTruthfulSpeakerStatus,
+  detachNativeOutput,
+  fetchNativeDevices,
+  makeStableSpeakerEqKey,
   probeWindowsNativeEngine,
   pushEqToNativeEngine,
+  resolveRuntimeBackendLabel,
+  selectNativeSource,
+  setNativeMasterVolume,
+  subscribeNativeDiagnostics,
+  updateNativeOutput,
 } from './audio/nativeBridge';
 import {
   cloneEqConfig,
@@ -99,11 +111,13 @@ function detectBrowserHint(): string {
 
 function hydrateSpeakers(
   saved: Array<Omit<SpeakerConfig, 'liveLevel' | 'status'>>,
-  isPlaying: boolean,
 ): SpeakerConfig[] {
   const hydrated: SpeakerConfig[] = saved.map((s) => ({
     ...s,
-    status: s.muted ? 'MUTED' : isPlaying ? 'STREAMING' : 'READY',
+    sourceNamespace: s.sourceNamespace ?? (s.isDemo ? 'demo' : 'web'),
+    routingMode: s.routingMode ?? (s.isDemo ? 'demo' : 'routed-to-default'),
+    rendererReady: s.rendererReady ?? Boolean(s.isDemo),
+    status: s.muted ? 'MUTED' : s.isDemo ? 'READY' : 'AVAILABLE',
     liveLevel: 0,
   }));
   return applyStageLayoutToSpeakers(hydrated);
@@ -130,7 +144,7 @@ export default function App() {
   const [ecoPaused, setEcoPaused] = useState(false);
 
   const [speakers, setSpeakers] = useState<SpeakerConfig[]>(() =>
-    hydrateSpeakers(initialPersisted.speakers, false),
+    hydrateSpeakers(initialPersisted.speakers),
   );
   const [selectedSpeakerId, setSelectedSpeakerId] = useState<string | null>(null);
 
@@ -188,9 +202,12 @@ export default function App() {
     url: DEFAULT_NATIVE_LOOPBACK_URL,
     version: null,
     osHint: null,
+    processLoopbackSupported: false,
+    sessionTokenReady: false,
     lastCheckedAt: null,
     error: null,
   });
+  const [nativeDiagnostics, setNativeDiagnostics] = useState<NativeDiagnosticsSnapshot | null>(null);
 
   const activeTheme = useMemo(() => getStageTheme(stageTheme), [stageTheme]);
   const isLightTheme = activeTheme.isLight;
@@ -205,6 +222,29 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [toast]);
 
+  // Resolve per-speaker EQ by stable endpoint key (win:/web:/demo:) with legacy speaker.id fallback
+  const resolvedSpeakerEqById = useMemo(() => {
+    const map: Record<string, ParametricEqConfig> = {};
+    for (const sp of speakers) {
+      const stableKey = makeStableSpeakerEqKey(sp);
+      const cfg = speakerEqMap[stableKey] ?? speakerEqMap[sp.id];
+      if (cfg) {
+        map[sp.id] = cfg;
+      }
+    }
+    return map;
+  }, [speakers, speakerEqMap]);
+
+  const runtimeBackend = useMemo(
+    () => resolveRuntimeBackendLabel(nativeStatus.connected, speakers),
+    [nativeStatus.connected, speakers],
+  );
+
+  const acousticVerified = useMemo(
+    () => syncQuality === 'calibrated' && speakers.some((s) => s.measuredLatencyMs !== null),
+    [syncQuality, speakers],
+  );
+
   // Keep engine synced with speakers, master volume, and EQ mode
   useEffect(() => {
     engineRef.current?.syncSpeakers(speakers);
@@ -212,7 +252,10 @@ export default function App() {
 
   useEffect(() => {
     engineRef.current?.setMasterVolume(masterVolume, masterMuted);
-  }, [masterVolume, masterMuted]);
+    if (nativeStatus.connected) {
+      void setNativeMasterVolume(masterVolume, masterMuted, nativeStatus.url);
+    }
+  }, [masterVolume, masterMuted, nativeStatus.connected, nativeStatus.url]);
 
   useEffect(() => {
     engineRef.current?.setAudioMode(audioMode);
@@ -226,8 +269,24 @@ export default function App() {
   }, [masterEq, nativeStatus.connected, nativeStatus.url]);
 
   useEffect(() => {
-    engineRef.current?.syncAllSpeakerEqs(speakerEqMap);
-  }, [speakerEqMap, speakers]);
+    engineRef.current?.syncAllSpeakerEqs(resolvedSpeakerEqById);
+  }, [resolvedSpeakerEqById]);
+
+  // Subscribe to Windows Native SSE diagnostics when connected
+  useEffect(() => {
+    if (!nativeStatus.connected) {
+      setNativeDiagnostics(null);
+      return;
+    }
+    const unsub = subscribeNativeDiagnostics(
+      (snap) => {
+        setNativeDiagnostics(snap);
+      },
+      undefined,
+      nativeStatus.url,
+    );
+    return unsub;
+  }, [nativeStatus.connected, nativeStatus.url]);
 
   // Persist user configuration (speaker list, delay profiles, theme, mode, volume, Parametric EQ)
   useEffect(() => {
@@ -269,17 +328,6 @@ export default function App() {
     customEqPresets,
   ]);
 
-  // Update speaker STREAMING / READY / MUTED statuses when playback changes
-  useEffect(() => {
-    setSpeakers((prev) =>
-      prev.map((sp) => {
-        if (sp.status === 'DISCONNECTED' || sp.status === 'ERROR') return sp;
-        if (sp.muted) return { ...sp, status: 'MUTED' };
-        return { ...sp, status: isPlaying || captureState.active ? 'STREAMING' : 'READY' };
-      }),
-    );
-  }, [isPlaying, captureState.active]);
-
   // Initial load: IndexedDB FLAC library only (probe Windows Native manually in Settings or via ?native=1 to avoid ERR_CONNECTION_REFUSED in web-only mode)
   useEffect(() => {
     void loadLibraryTracks().then((saved) => {
@@ -298,7 +346,7 @@ export default function App() {
     };
   }, []);
 
-  // Poll playback position & real browser-capture signal state (lightweight 6 Hz)
+  // Poll playback position, capture signal, and reconcile truthful speaker statuses (6 Hz)
   useEffect(() => {
     const id = window.setInterval(() => {
       const engine = engineRef.current;
@@ -306,15 +354,106 @@ export default function App() {
       if (sourceMode === 'flac' && isPlaying) {
         setPositionSec(engine.getPlaybackPositionSec());
       }
+      const engineSignal = engine.telemetry.hasSignal;
       if (captureState.active) {
-        const hasSig = engine.telemetry.hasSignal;
+        const nativeSig = nativeStatus.connected && Boolean(nativeDiagnostics?.source?.hasSignal);
+        const hasSig = nativeStatus.connected ? nativeSig : engineSignal;
         setCaptureState((prev) =>
           prev.signalDetected === hasSig ? prev : { ...prev, signalDetected: hasSig },
         );
       }
+
+      // Truthful speaker status reconciliation from real branch telemetry
+      const webSnaps = engine.getBranchRuntimeSnapshots();
+      const nativeBranches = new Map(
+        (nativeDiagnostics?.branches ?? []).map((b) => [b.endpointId, b]),
+      );
+      const sourceActive = isPlaying || captureState.active;
+      const nativeSourceRunning =
+        nativeDiagnostics?.source?.state === 'Streaming' ||
+        nativeDiagnostics?.source?.state === 'WaitingSignal';
+
+      setSpeakers((prev) => {
+        let changed = false;
+        const next = prev.map((sp) => {
+          const isNativeBranch = nativeStatus.connected && sp.sourceNamespace === 'win';
+          if (isNativeBranch) {
+            const nb = nativeBranches.get(sp.endpointId);
+            const nextStatus = nb
+              ? deriveTruthfulSpeakerStatus({
+                  muted: sp.muted || nb.state === 'MUTED',
+                  disconnected: nb.state === 'DISCONNECTED',
+                  rendererReady: nb.rendererReady,
+                  hasError: Boolean(nb.lastError) || nb.state === 'ERROR',
+                  sourceActive: nativeSourceRunning || sourceActive,
+                  signalDetected: nb.hasSignal && nb.submittedFrames > 0,
+                })
+              : sp.muted
+                ? 'MUTED'
+                : 'AVAILABLE';
+            const nextRouting: SpeakerConfig['routingMode'] = nb?.lastError
+              ? 'error'
+              : 'native-wasapi';
+            const nextReady = nb?.rendererReady ?? false;
+            const nextFrames = nb?.submittedFrames ?? sp.submittedFrames ?? 0;
+            const nextUnderruns = nb?.underrunSamples ?? sp.underrunCount;
+            const nextErr = nb?.lastError ?? null;
+            if (
+              sp.status !== nextStatus ||
+              sp.routingMode !== nextRouting ||
+              sp.rendererReady !== nextReady ||
+              sp.submittedFrames !== nextFrames ||
+              sp.underrunCount !== nextUnderruns ||
+              (sp.lastError ?? null) !== nextErr
+            ) {
+              changed = true;
+              return {
+                ...sp,
+                status: nextStatus,
+                routingMode: nextRouting,
+                rendererReady: nextReady,
+                submittedFrames: nextFrames,
+                underrunCount: nextUnderruns,
+                lastError: nextErr,
+              };
+            }
+            return sp;
+          }
+
+          const ws = webSnaps[sp.id];
+          const nextRouting = ws?.routingMode ?? (sp.isDemo ? 'demo' : 'routed-to-default');
+          const nextReady = ws?.rendererReady ?? Boolean(sp.isDemo);
+          const nextErr = ws?.lastError ?? null;
+          const nextStatus = deriveTruthfulSpeakerStatus({
+            muted: sp.muted,
+            disconnected: sp.status === 'DISCONNECTED',
+            rendererReady: nextReady,
+            hasError: Boolean(nextErr),
+            sourceActive,
+            signalDetected: engineSignal,
+          });
+          if (
+            sp.status !== nextStatus ||
+            sp.routingMode !== nextRouting ||
+            sp.rendererReady !== nextReady ||
+            (sp.lastError ?? null) !== nextErr
+          ) {
+            changed = true;
+            return {
+              ...sp,
+              status: nextStatus,
+              routingMode: nextRouting,
+              rendererReady: nextReady,
+              lastError: nextErr,
+            };
+          }
+          return sp;
+        });
+        return changed ? next : prev;
+      });
     }, 180);
     return () => window.clearInterval(id);
-  }, [sourceMode, isPlaying, captureState.active]);
+  }, [sourceMode, isPlaying, captureState.active, nativeStatus.connected, nativeDiagnostics]);
 
   const currentTrack = useMemo(
     () => tracks.find((t) => t.id === currentTrackId) ?? null,
@@ -461,6 +600,12 @@ export default function App() {
         return;
       }
 
+      if (!nativeStatus.connected && files.some((f) => f.size > 80 * 1024 * 1024)) {
+        showToast(
+          'Cảnh báo Web Fallback: File lớn > 80 MB sẽ giải mã toàn bộ vào RAM trình duyệt. Khuyên dùng Windows Native Engine để đọc theo luồng.',
+        );
+      }
+
       const engine = engineRef.current!;
       const added: FlacTrackMetadata[] = [];
 
@@ -551,10 +696,13 @@ export default function App() {
     [showToast],
   );
 
-  // YouTube Browser Capture start/stop
+  // YouTube Browser Capture start/stop (prefers Windows Native Process Loopback when connected)
   const handleToggleBrowserCapture = useCallback(async () => {
     const engine = engineRef.current!;
     if (captureState.active) {
+      if (nativeStatus.connected && nativeStatus.processLoopbackSupported) {
+        await controlNativePlayback('stop', undefined, nativeStatus.url);
+      }
       engine.stopBrowserCapture();
       setCaptureState((prev) => ({
         ...prev,
@@ -562,6 +710,7 @@ export default function App() {
         signalDetected: false,
         sourceLabel: null,
         echoGuardTipVisible: false,
+        suppressLocalAudioApplied: false,
       }));
       setIsPlaying(false);
       return;
@@ -571,6 +720,31 @@ export default function App() {
     if (isPlaying) {
       engine.pauseBuffer();
       setIsPlaying(false);
+    }
+
+    // Native Windows Process Loopback path (Win 10 Build 20348+ / Win 11)
+    if (nativeStatus.connected && nativeStatus.processLoopbackSupported) {
+      const nativeRes = await selectNativeSource(
+        { kind: 'youtube-process' },
+        nativeStatus.url,
+      );
+      if (nativeRes.ok) {
+        setCaptureState({
+          active: true,
+          signalDetected: false,
+          sourceLabel: 'Windows Process Loopback (Chrome/Edge)',
+          browserHint: detectBrowserHint(),
+          error: null,
+          echoGuardTipVisible: true,
+          suppressLocalAudioApplied: false,
+        });
+        setIsPlaying(true);
+        showToast('Đã bật Windows Process Loopback — âm thanh trình duyệt đang phân phối tới các loa WASAPI.');
+        return;
+      }
+      if (nativeRes.error) {
+        showToast(`${nativeRes.error} Đang chuyển sang thu thẻ trình duyệt (Web Fallback).`);
+      }
     }
 
     const res = await engine.startBrowserCapture();
@@ -587,11 +761,23 @@ export default function App() {
       sourceLabel: res.sourceLabel,
       browserHint: detectBrowserHint(),
       error: null,
-      echoGuardTipVisible: true,
+      echoGuardTipVisible: !res.suppressLocalAudioApplied,
+      suppressLocalAudioApplied: res.suppressLocalAudioApplied,
     });
     setIsPlaying(true);
-    showToast('Đã kết nối âm thanh từ thẻ trình duyệt.');
-  }, [captureState.active, isPlaying, showToast]);
+    showToast(
+      res.suppressLocalAudioApplied
+        ? 'Đã kết nối âm thanh từ thẻ trình duyệt (đã tự tắt âm gốc chống vang).'
+        : 'Đã kết nối âm thanh từ thẻ trình duyệt. Hãy tắt tiếng tab YouTube gốc để tránh vang.',
+    );
+  }, [
+    captureState.active,
+    isPlaying,
+    nativeStatus.connected,
+    nativeStatus.processLoopbackSupported,
+    nativeStatus.url,
+    showToast,
+  ]);
 
   // Main Transport Play/Stop button
   const handleMainPlayToggle = useCallback(async () => {
@@ -629,36 +815,58 @@ export default function App() {
   // Speaker CRUD & real DSP updates
   const handleAddEndpoint = useCallback(
     (ep: DiscoveredEndpoint) => {
+      const ns = ep.sourceNamespace ?? (nativeStatus.connected ? 'win' : 'web');
       const asset = matchSpeakerAsset(ep.label);
+      const created: SpeakerConfig = {
+        id: `sp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        endpointId: ep.endpointId,
+        sourceNamespace: ns,
+        name: ep.label,
+        brand: asset.brand,
+        model: asset.model,
+        connectionType: ep.connectionType,
+        assetId: asset.assetId,
+        status: 'AVAILABLE',
+        routingMode: ns === 'win' ? 'native-wasapi' : 'routed-to-default',
+        rendererReady: false,
+        submittedFrames: 0,
+        volume: 0.85,
+        muted: false,
+        channelRole: 'stereo',
+        manualDelayMs: 0,
+        measuredLatencyMs: null,
+        compensationDelayMs: 0,
+        driftPpm: 0,
+        underrunCount: 0,
+        stagePosition: { x: 0, z: 0, rotationY: 0 },
+        lastError: null,
+        isDemo: false,
+      };
+
       setSpeakers((prev) => {
-        const next: SpeakerConfig[] = [
-          ...prev,
-          {
-            id: `sp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-            endpointId: ep.endpointId,
-            name: ep.label,
-            brand: asset.brand,
-            model: asset.model,
-            connectionType: ep.connectionType,
-            assetId: asset.assetId,
-            status: isPlaying || captureState.active ? 'STREAMING' : 'READY',
-            volume: 0.85,
-            muted: false,
-            channelRole: 'stereo',
-            manualDelayMs: 0,
-            measuredLatencyMs: null,
-            compensationDelayMs: 0,
-            driftPpm: 0,
-            underrunCount: 0,
-            stagePosition: { x: 0, z: 0, rotationY: 0 },
-            isDemo: false,
-          },
-        ];
-        return applyStageLayoutToSpeakers(next);
+        if (prev.some((s) => s.endpointId === ep.endpointId && (s.sourceNamespace ?? 'web') === ns)) {
+          return prev;
+        }
+        return applyStageLayoutToSpeakers([...prev, created]);
       });
+
+      if (ns === 'win' && nativeStatus.connected) {
+        void attachNativeOutput(created, nativeStatus.url).then((res) => {
+          if (!res.ok && res.error) {
+            setSpeakers((prev) =>
+              prev.map((s) =>
+                s.id === created.id
+                  ? { ...s, status: 'ERROR', routingMode: 'error', lastError: res.error ?? null }
+                  : s,
+              ),
+            );
+            showToast(`Không mở được luồng WASAPI cho "${ep.label}": ${res.error}`);
+          }
+        });
+      }
       showToast(`Đã thêm "${ep.label}" vào sân khấu.`);
     },
-    [isPlaying, captureState.active, showToast],
+    [nativeStatus.connected, nativeStatus.url, showToast],
   );
 
   const handleAddDemoSet = useCallback(() => {
@@ -669,12 +877,15 @@ export default function App() {
       ).map((d, idx) => ({
         id: `demo_${d.assetId}_${Date.now()}_${idx}`,
         endpointId: `demo_${d.assetId}`,
+        sourceNamespace: 'demo',
         name: d.name,
         brand: d.brand,
         model: d.model,
         connectionType: 'demo',
         assetId: d.assetId,
-        status: isPlaying || captureState.active ? 'STREAMING' : 'READY',
+        status: 'READY',
+        routingMode: 'demo',
+        rendererReady: true,
         volume: 0.85,
         muted: false,
         channelRole: idx === 0 ? 'left' : idx === 2 ? 'right' : 'stereo',
@@ -689,70 +900,113 @@ export default function App() {
       return applyStageLayoutToSpeakers([...prev, ...newOnes]);
     });
     showToast('Đã thêm 3 mô hình loa Demo (JBL, Marshall, Sony) lên sân khấu 3D.');
-  }, [isPlaying, captureState.active, showToast]);
+  }, [showToast]);
 
-  const handleUpdateSpeaker = useCallback((speakerId: string, patch: Partial<SpeakerConfig>) => {
+  const handleUpdateSpeaker = useCallback(
+    (speakerId: string, patch: Partial<SpeakerConfig>) => {
+      setSpeakers((prev) =>
+        prev.map((sp) => {
+          if (sp.id !== speakerId) return sp;
+          const next = { ...sp, ...patch };
+          if (patch.muted !== undefined) {
+            next.status = patch.muted ? 'MUTED' : sp.rendererReady ? 'READY' : 'AVAILABLE';
+          }
+          if (nativeStatus.connected && next.sourceNamespace === 'win') {
+            void updateNativeOutput(next, nativeStatus.url);
+          }
+          return next;
+        }),
+      );
+    },
+    [nativeStatus.connected, nativeStatus.url],
+  );
+
+  const handleAdjustDelay = useCallback(
+    (speakerId: string, deltaMs: number) => {
+      setSpeakers((prev) =>
+        prev.map((sp) => {
+          if (sp.id !== speakerId) return sp;
+          const next = { ...sp, manualDelayMs: clampDelayMs(sp.manualDelayMs + deltaMs) };
+          if (nativeStatus.connected && next.sourceNamespace === 'win') {
+            void updateNativeOutput(next, nativeStatus.url);
+          }
+          return next;
+        }),
+      );
+      setSyncQuality((q) => (q === 'calibrated' ? 'calibrated' : 'unverified'));
+    },
+    [nativeStatus.connected, nativeStatus.url],
+  );
+
+  const handleSetManualDelay = useCallback(
+    (speakerId: string, delayMs: number) => {
+      setSpeakers((prev) =>
+        prev.map((sp) => {
+          if (sp.id !== speakerId) return sp;
+          const next = { ...sp, manualDelayMs: clampDelayMs(delayMs) };
+          if (nativeStatus.connected && next.sourceNamespace === 'win') {
+            void updateNativeOutput(next, nativeStatus.url);
+          }
+          return next;
+        }),
+      );
+      setSyncQuality((q) => (q === 'calibrated' ? 'calibrated' : 'unverified'));
+    },
+    [nativeStatus.connected, nativeStatus.url],
+  );
+
+  const handleResetDelay = useCallback(
+    (speakerId: string) => {
+      setSpeakers((prev) =>
+        prev.map((sp) => {
+          if (sp.id !== speakerId) return sp;
+          const next = { ...sp, manualDelayMs: 0 };
+          if (nativeStatus.connected && next.sourceNamespace === 'win') {
+            void updateNativeOutput(next, nativeStatus.url);
+          }
+          return next;
+        }),
+      );
+    },
+    [nativeStatus.connected, nativeStatus.url],
+  );
+
+  const handleResetAllDelays = useCallback(() => {
     setSpeakers((prev) =>
       prev.map((sp) => {
-        if (sp.id !== speakerId) return sp;
-        const next = { ...sp, ...patch };
-        if (patch.muted !== undefined) {
-          next.status = patch.muted ? 'MUTED' : isPlaying ? 'STREAMING' : 'READY';
+        const next = {
+          ...sp,
+          manualDelayMs: 0,
+          compensationDelayMs: 0,
+          measuredLatencyMs: null,
+        };
+        if (nativeStatus.connected && next.sourceNamespace === 'win') {
+          void updateNativeOutput(next, nativeStatus.url);
         }
         return next;
       }),
     );
-  }, [isPlaying]);
-
-  const handleAdjustDelay = useCallback((speakerId: string, deltaMs: number) => {
-    setSpeakers((prev) =>
-      prev.map((sp) =>
-        sp.id === speakerId
-          ? { ...sp, manualDelayMs: clampDelayMs(sp.manualDelayMs + deltaMs) }
-          : sp,
-      ),
-    );
-    setSyncQuality((q) => (q === 'calibrated' ? 'calibrated' : 'unverified'));
-  }, []);
-
-  const handleSetManualDelay = useCallback((speakerId: string, delayMs: number) => {
-    setSpeakers((prev) =>
-      prev.map((sp) =>
-        sp.id === speakerId ? { ...sp, manualDelayMs: clampDelayMs(delayMs) } : sp,
-      ),
-    );
-    setSyncQuality((q) => (q === 'calibrated' ? 'calibrated' : 'unverified'));
-  }, []);
-
-  const handleResetDelay = useCallback((speakerId: string) => {
-    setSpeakers((prev) =>
-      prev.map((sp) => (sp.id === speakerId ? { ...sp, manualDelayMs: 0 } : sp)),
-    );
-  }, []);
-
-  const handleResetAllDelays = useCallback(() => {
-    setSpeakers((prev) =>
-      prev.map((sp) => ({
-        ...sp,
-        manualDelayMs: 0,
-        compensationDelayMs: 0,
-        measuredLatencyMs: null,
-      })),
-    );
     setSyncQuality('uncalibrated');
     setLastCalibratedAt(null);
     showToast('Đã đặt lại độ trễ tất cả loa về 0 ms.');
-  }, [showToast]);
+  }, [nativeStatus.connected, nativeStatus.url, showToast]);
 
-  const handleRemoveSpeaker = useCallback((speakerId: string) => {
-    setSpeakers((prev) =>
-      applyStageLayoutToSpeakers(prev.filter((sp) => sp.id !== speakerId)),
-    );
-    setSelectedSpeakerId((cur) => (cur === speakerId ? null : cur));
-    setEqTargetId((cur) => (cur === speakerId ? 'master' : cur));
-  }, []);
+  const handleRemoveSpeaker = useCallback(
+    (speakerId: string) => {
+      const target = speakers.find((sp) => sp.id === speakerId);
+      if (target && nativeStatus.connected && target.sourceNamespace === 'win') {
+        void detachNativeOutput(target.endpointId, nativeStatus.url);
+      }
+      setSpeakers((prev) =>
+        applyStageLayoutToSpeakers(prev.filter((sp) => sp.id !== speakerId)),
+      );
+      setSelectedSpeakerId((cur) => (cur === speakerId ? null : cur));
+      setEqTargetId((cur) => (cur === speakerId ? 'master' : cur));
+    },
+    [speakers, nativeStatus.connected, nativeStatus.url],
+  );
 
-  // Parametric EQ Pro handlers (Master + Per-Speaker + Copy + Custom Presets)
+  // Parametric EQ Pro handlers (Master + Per-Speaker with stable endpoint keys + Copy + Custom Presets)
   const handleOpenEqForTarget = useCallback((targetId: 'master' | string) => {
     setEqTargetId(targetId);
     setEqModalOpen(true);
@@ -763,15 +1017,20 @@ export default function App() {
       if (targetId === 'master') {
         setMasterEq(next);
         engineRef.current?.setMasterEq(next);
-      } else {
-        setSpeakerEqMap((prev) => ({ ...prev, [targetId]: next }));
-        engineRef.current?.setSpeakerEq(targetId, next);
+        if (nativeStatus.connected) {
+          void pushEqToNativeEngine('master', next, nativeStatus.url);
+        }
+        return;
       }
-      if (nativeStatus.connected) {
-        void pushEqToNativeEngine(targetId, next, nativeStatus.url);
+      const sp = speakers.find((s) => s.id === targetId);
+      const storageKey = sp ? makeStableSpeakerEqKey(sp) : targetId;
+      setSpeakerEqMap((prev) => ({ ...prev, [storageKey]: next }));
+      engineRef.current?.setSpeakerEq(targetId, next);
+      if (nativeStatus.connected && sp && sp.sourceNamespace === 'win') {
+        void pushEqToNativeEngine(sp.endpointId, next, nativeStatus.url);
       }
     },
-    [nativeStatus.connected, nativeStatus.url],
+    [speakers, nativeStatus.connected, nativeStatus.url],
   );
 
   const handleCopyEq = useCallback(
@@ -779,7 +1038,7 @@ export default function App() {
       const source =
         fromTargetId === 'master'
           ? masterEq
-          : (speakerEqMap[fromTargetId] ?? createFlatEqConfig());
+          : (resolvedSpeakerEqById[fromTargetId] ?? createFlatEqConfig());
 
       const makeFreshClone = (): ParametricEqConfig => {
         const cloned = cloneEqConfig(source);
@@ -802,10 +1061,10 @@ export default function App() {
           const nextMap = { ...prev };
           for (const sp of speakers) {
             const cloned = makeFreshClone();
-            nextMap[sp.id] = cloned;
+            nextMap[makeStableSpeakerEqKey(sp)] = cloned;
             engineRef.current?.setSpeakerEq(sp.id, cloned);
-            if (nativeStatus.connected) {
-              void pushEqToNativeEngine(sp.id, cloned, nativeStatus.url);
+            if (nativeStatus.connected && sp.sourceNamespace === 'win') {
+              void pushEqToNativeEngine(sp.endpointId, cloned, nativeStatus.url);
             }
           }
           return nextMap;
@@ -821,7 +1080,15 @@ export default function App() {
         `Đã sao chép EQ sang ${targetSpeaker ? (targetSpeaker.customName || targetSpeaker.name).replace(' (Demo)', '') : 'loa đã chọn'}.`,
       );
     },
-    [masterEq, speakerEqMap, speakers, handleUpdateEq, nativeStatus.connected, nativeStatus.url, showToast],
+    [
+      masterEq,
+      resolvedSpeakerEqById,
+      speakers,
+      handleUpdateEq,
+      nativeStatus.connected,
+      nativeStatus.url,
+      showToast,
+    ],
   );
 
   const handleSaveCustomPreset = useCallback(
@@ -914,13 +1181,13 @@ export default function App() {
       const found = profiles.find((p) => p.id === profileId);
       if (!found) return;
       setActiveProfileId(found.id);
-      setSpeakers(hydrateSpeakers(found.speakers, isPlaying));
+      setSpeakers(hydrateSpeakers(found.speakers));
       setAudioMode(found.audioMode);
       setStageTheme(found.stageTheme);
       setMasterVolume(found.masterVolume);
       showToast(`Đã áp dụng profile "${found.name}".`);
     },
-    [profiles, isPlaying, showToast],
+    [profiles, showToast],
   );
 
   // Drag-and-drop FLAC files directly onto stage
@@ -961,12 +1228,15 @@ export default function App() {
   const dockSubtleBg = isLightTheme ? 'bg-black/6' : 'bg-white/6';
   const dockDivider = isLightTheme ? 'border-black/8' : 'border-white/8';
 
+  const streamingSpeakerCount = speakers.filter((s) => s.status === 'STREAMING').length;
   const statusLine =
     speakers.length === 0
       ? '0 loa hoạt động'
-      : isPlaying || captureState.active
-        ? `${activeSpeakerCount} loa đang phát`
-        : `${speakers.length} loa sẵn sàng`;
+      : streamingSpeakerCount > 0
+        ? `${streamingSpeakerCount} loa đang phát`
+        : isPlaying || captureState.active
+          ? `${activeSpeakerCount} loa chờ tín hiệu`
+          : `${speakers.length} loa sẵn sàng`;
 
   return (
     <div
@@ -1032,8 +1302,7 @@ export default function App() {
           className={`text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 ${topMutedClass}`}
           aria-live="polite"
         >
-          {statusLine}
-          {speakers.some((s) => s.isDemo) ? ' · Demo' : ''}
+          {statusLine} · {runtimeBackend}
         </div>
 
         <div className="pointer-events-auto flex items-center gap-2 shrink-0">
@@ -1075,7 +1344,7 @@ export default function App() {
         <div className="fixed inset-x-3 bottom-[278px] z-30 sm:absolute sm:inset-x-auto sm:bottom-auto sm:top-16 sm:right-6">
           <SpeakerInspector
             speaker={selectedSpeaker}
-            speakerEq={speakerEqMap[selectedSpeaker.id] ?? createFlatEqConfig()}
+            speakerEq={resolvedSpeakerEqById[selectedSpeaker.id] ?? createFlatEqConfig()}
             sampleRate={engineRef.current!.getSampleRate()}
             isLightTheme={isLightTheme}
             onClose={() => setSelectedSpeakerId(null)}
@@ -1107,6 +1376,20 @@ export default function App() {
               Tự động đọc metadata 16-bit / 24-bit và ảnh bìa album.
             </p>
           </div>
+        </div>
+      )}
+
+      {/* Zero-speaker playback warning */}
+      {(isPlaying || captureState.active) && speakers.length === 0 && (
+        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-20 px-4 py-2 rounded-xl bg-[#13161C]/95 border border-[#E89A3C]/40 text-xs text-[#F4F4F6] flex items-center gap-3">
+          <span>Không có đầu ra đang phát — Hãy thêm ít nhất 1 loa để phân phối âm thanh.</span>
+          <button
+            type="button"
+            onClick={() => setAddSpeakerOpen(true)}
+            className="text-[#E89A3C] font-medium hover:underline whitespace-nowrap"
+          >
+            Thêm loa
+          </button>
         </div>
       )}
 
@@ -1222,8 +1505,12 @@ export default function App() {
                   </p>
                   <p className={`text-[11px] truncate mt-0.5 ${topMutedClass}`}>
                     {captureState.active
-                      ? 'Khi tắt tiếng thẻ YouTube gốc sẽ tránh vang kép.'
-                      : 'Mở YouTube như bình thường, sau đó bấm "Thu âm trình duyệt".'}
+                      ? captureState.suppressLocalAudioApplied
+                        ? 'Đã tự tắt âm thanh gốc của tab đang thu để tránh vang kép.'
+                        : 'Hãy tắt tiếng tab YouTube gốc (hoặc không gán loa mặc định Windows) để tránh vang kép.'
+                      : nativeStatus.connected && nativeStatus.processLoopbackSupported
+                        ? 'Sẵn sàng Windows Process Loopback — bấm "Thu âm trình duyệt" và phát YouTube.'
+                        : 'Mở YouTube như bình thường, sau đó bấm "Thu âm trình duyệt".'}
                   </p>
                 </div>
 
@@ -1455,7 +1742,7 @@ export default function App() {
                 {(() => {
                   const activeCount =
                     (masterEq.bypass ? 0 : masterEq.bands.filter((b) => b.enabled).length) +
-                    Object.values(speakerEqMap).reduce(
+                    Object.values(resolvedSpeakerEqById).reduce(
                       (sum, cfg) => sum + (cfg.bypass ? 0 : cfg.bands.filter((b) => b.enabled).length),
                       0,
                     );
@@ -1516,7 +1803,15 @@ export default function App() {
         open={addSpeakerOpen}
         onClose={() => setAddSpeakerOpen(false)}
         existingEndpointIds={new Set(speakers.map((s) => s.endpointId))}
-        onDiscover={() => engineRef.current!.discoverOutputDevices()}
+        onDiscover={async () => {
+          if (nativeStatus.connected) {
+            const winDevices = await fetchNativeDevices(nativeStatus.url);
+            if (winDevices.length > 0) {
+              return { devices: winDevices, permissionNote: null };
+            }
+          }
+          return engineRef.current!.discoverOutputDevices();
+        }}
         onAddEndpoint={handleAddEndpoint}
         onAddDemoSet={handleAddDemoSet}
       />
@@ -1570,8 +1865,11 @@ export default function App() {
         profiles={profiles}
         activeProfileId={activeProfileId}
         nativeStatus={nativeStatus}
+        nativeDiagnostics={nativeDiagnostics}
+        runtimeBackend={runtimeBackend}
         outputFormat={outputFormat}
         speakerCount={speakers.length}
+        acousticVerified={acousticVerified}
         onChangeTheme={setStageTheme}
         onChangeAudioMode={setAudioMode}
         onChangeGraphics={setGraphicsQuality}
@@ -1583,7 +1881,7 @@ export default function App() {
             setNativeStatus(status);
             showToast(
               status.connected
-                ? 'Đã kết nối Windows Native Audio Engine.'
+                ? `Đã kết nối Windows Native Audio Engine (${status.version ?? 'v2.0'}).`
                 : 'Chưa thấy Windows Native Engine chạy ở 127.0.0.1:48731.',
             );
           });
@@ -1596,7 +1894,7 @@ export default function App() {
         onChangeTarget={setEqTargetId}
         speakers={speakers}
         masterEq={masterEq}
-        speakerEqMap={speakerEqMap}
+        speakerEqMap={resolvedSpeakerEqById}
         customPresets={customEqPresets}
         sampleRate={engineRef.current!.getSampleRate()}
         sampleSpectrumForTarget={sampleSpectrumForTarget}

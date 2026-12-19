@@ -34,6 +34,14 @@ const STATUS_LABEL_VI: Record<SpeakerConfig['status'], string> = {
   ERROR: 'Lỗi kết nối',
 };
 
+const ROUTING_LABEL_VI: Record<NonNullable<SpeakerConfig['routingMode']>, string> = {
+  'native-wasapi': 'WASAPI độc lập',
+  'own-sink': 'Sink riêng (setSinkId)',
+  'routed-to-default': 'Loa mặc định (Web Fallback)',
+  demo: 'Mô phỏng Demo',
+  error: 'Lỗi định tuyến',
+};
+
 export function SpeakerInspector({
   speaker,
   speakerEq,
@@ -109,9 +117,12 @@ export function SpeakerInspector({
           </h3>
           <p className={`text-xs mt-0.5 ${mutedText}`}>
             {STATUS_LABEL_VI[speaker.status]}
-            {speaker.isDemo ? ' · Demo' : ''}
+            {speaker.routingMode ? ` · ${ROUTING_LABEL_VI[speaker.routingMode]}` : ''}
             {speaker.channelRole !== 'stereo' ? ` · ${speaker.channelRole === 'left' ? 'Trái' : 'Phải'}` : ''}
           </p>
+          {speaker.lastError && (
+            <p className="text-[11px] text-red-400 mt-1 leading-snug">{speaker.lastError}</p>
+          )}
         </div>
         <button
           type="button"
