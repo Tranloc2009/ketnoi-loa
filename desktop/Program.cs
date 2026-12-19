@@ -19,7 +19,7 @@ namespace SyncBeat.Desktop;
 /// </summary>
 internal static class Program
 {
-    internal const string UiUrl = "http://127.0.0.1:3000/?native=1";
+    internal const string UiUrl = "http://127.0.0.1:3000/?native=1&ui=ear-ab1";
     internal const string ExpectedNativeVersion = "2.2.0";
     internal const string NativeHealthUrl = "http://127.0.0.1:48731/api/health";
 
@@ -29,7 +29,7 @@ internal static class Program
         using var singleton = new Mutex(true, @"Local\SYNCBEAT3DPortableTest", out var isFirstInstance);
         if (!isFirstInstance)
         {
-            BrowserAppWindow.Open(UiUrl);
+            MessageBox.Show("SYNCBEAT đang chạy. Nhấp phải biểu tượng SYNCBEAT ở khay hệ thống, chọn Thoát SYNCBEAT rồi mở lại bản này để thấy nút Cân loa A/B.", "SYNCBEAT — Cân loa A/B", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 

@@ -36,7 +36,7 @@ async def main():
   await p.add_init_script('if(!localStorage.syncbeat_3d_state_v1)localStorage.syncbeat_3d_state_v1='+json.dumps(json.dumps(dict(speakers=sp)))+';')
   await p.goto('http://127.0.0.1:3000/?native=1');await p.wait_for_timeout(1400)
   print((await p.locator('body').inner_text())[:600])
-  await p.get_by_text('Đồng bộ',exact=True).first.click();await p.get_by_text('Nghe A · -100 ms',exact=True).click()
+  await p.get_by_text('Cân loa A/B',exact=True).first.click();await p.get_by_text('Nghe A · -100 ms',exact=True).click()
   await p.get_by_text('Chọn A',exact=True).click()
   assert outputs['Bose']['manualDelayMs']==100 and outputs['Sony']['manualDelayMs']==0,outputs
   assert any(x.endswith('sources/select') and y['frequencyHz']==0 for x,y in calls)

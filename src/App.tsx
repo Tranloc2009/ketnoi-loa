@@ -1410,6 +1410,17 @@ export default function App() {
       for (const sp of restored) void updateNativeOutput(sp,nativeStatus.url);
     } catch { /* fall back to the regular saved speaker settings */ }
   },[pairKey,nativeStatus.connected,nativeStatus.url]);
+  const openEarCalibration = () => {
+    if (!nativeStatus.connected) {
+      showToast('Chưa kết nối Windows Native. Vào Cài đặt để kết nối lại.');
+      return;
+    }
+    if (pair.length !== 2 || speakers.some(sp => !sp.isDemo && sp.sourceNamespace !== 'win')) {
+      showToast('Cần đúng 2 loa Windows. Gỡ các loa cũ trong app rồi thêm lại Sony và Bose từ danh sách Windows.');
+      return;
+    }
+    openSync();
+  };
   const openSync = () => {
     if (!nativeStatus.connected || pair.length !== 2) { setSyncModalOpen(true); return; }
     if (captureState.active || isPlaying) {
@@ -1528,6 +1539,10 @@ export default function App() {
         <div className="pointer-events-auto flex items-center gap-2 shrink-0">
           <button
             type="button"
+            onClick={openEarCalibration}
+            className="rounded-lg px-3 py-2 text-xs font-bold bg-[#E89A3C] text-black whitespace-nowrap"
+          >Cân loa A/B</button>
+          <button type="button"
             onClick={() => setSettingsOpen(true)}
             aria-label="Mở cài đặt"
             className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
