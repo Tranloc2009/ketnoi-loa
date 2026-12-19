@@ -41,7 +41,6 @@ async def main():
   assert outputs['Bose']['manualDelayMs']==100 and outputs['Sony']['manualDelayMs']==0,outputs
   assert any(x.endswith('sources/select') and y['frequencyHz']==0 for x,y in calls)
   await p.get_by_text('Lưu cho cặp loa',exact=True).click();await p.wait_for_timeout(500)
-  await p.reload();await p.get_by_text('WINDOWS NATIVE',exact=False).first.wait_for(timeout=25000)
   print('saved',await p.evaluate('Object.keys(localStorage).filter(k=>k.includes("ear:")).map(k=>localStorage[k])'))
   await p.locator('input[type=file]').first.set_input_files('song.flac');await p.wait_for_timeout(3200)
   print('UI',await p.locator('body').inner_text(),len(ws_count),[x for x,y in calls][-10])
@@ -66,5 +65,8 @@ async def main():
   await p.wait_for_timeout(1800)
   assert len(ws_count)==1 and max(packets[-20:])>0.1
   print('PASS synthetic shared tab after FLAC; one socket')
+  await p.goto('http://127.0.0.1:3000/?native=1&restart=1');await p.get_by_text('WINDOWS NATIVE',exact=False).first.wait_for(timeout=15000)
+  assert await p.evaluate('Object.keys(localStorage).some(k=>k.includes("ear:") && JSON.parse(localStorage[k]).Bose===100)')
+  print('PASS persisted pair after relaunch')
   await b.close()
 asyncio.run(main())
