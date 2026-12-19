@@ -18,6 +18,8 @@ async def main():
   if req.method=='POST':
    body=await req.json();calls.append((path,body))
    if 'outputs/' in path:outputs[body['endpointId']]=body
+  if path.endswith('events'):
+   event=web.StreamResponse(headers={**headers,'Content-Type':'text/event-stream'});await event.prepare(req);await event.write(b': connected\n\n');await asyncio.sleep(60);return event
   if path.endswith('bootstrap'):data['token']='mock-session-token-1234'
   if path.endswith('health'):data.update(engine='syncbeat-native',version='2.2.0',tokenRequired=True)
   if path.endswith('diagnostics'):data.update(branches=[dict(endpointId=x,rendererReady=True,state='READY') for x in outputs])
@@ -28,7 +30,7 @@ async def main():
   runner=web.AppRunner(a);await runner.setup();await web.TCPSite(runner,'127.0.0.1',port).start()
  async with async_playwright() as pw:
   b=await pw.chromium.launch(channel='msedge',args=['--no-sandbox','--mute-audio','--disable-features=AudioServiceOutOfProcess','--enable-unsafe-swiftshader','--autoplay-policy=no-user-gesture-required'])
-  p=await b.new_page();p.on('pageerror',lambda e:print('ERROR',e));p.set_default_timeout(13000)
+  p=await b.new_page(viewport=dict(width=900,height=660));p.on('pageerror',lambda e:print('ERROR',e));p.set_default_timeout(13000)
   p.on('console',lambda m:print('console',m.text[:220]));p.on('requestfailed',lambda r:print('failed',r.url))
   sp=[dict(id=x,endpointId=x,name=x,sourceNamespace='win',volume=.5,muted=False,channelRole='stereo',manualDelayMs=0,compensationDelayMs=0,connectionType='bluetooth',assetId='sony-ult',brand=x,model=x,stagePosition=dict(x=0,z=0,rotationY=0)) for x in ['Sony','Bose']]
   await p.add_init_script('if(!localStorage.syncbeat_3d_state_v1)localStorage.syncbeat_3d_state_v1='+json.dumps(json.dumps(dict(speakers=sp)))+';')
@@ -39,7 +41,7 @@ async def main():
   assert outputs['Bose']['manualDelayMs']==100 and outputs['Sony']['manualDelayMs']==0,outputs
   assert any(x.endswith('sources/select') and y['frequencyHz']==0 for x,y in calls)
   await p.get_by_text('Lưu cho cặp loa',exact=True).click();await p.wait_for_timeout(500)
-  await p.reload();await p.wait_for_timeout(1400)
+  await p.reload();await p.get_by_text('WINDOWS NATIVE',exact=False).first.wait_for(timeout=25000)
   print('saved',await p.evaluate('Object.keys(localStorage).filter(k=>k.includes("ear:")).map(k=>localStorage[k])'))
   await p.locator('input[type=file]').first.set_input_files('song.flac');await p.wait_for_timeout(3200)
   print('UI',await p.locator('body').inner_text(),len(ws_count),[x for x,y in calls][-10])
