@@ -224,10 +224,10 @@ function EarSync({ phoneFirst, pair, diagnostics, ensure, onFinish, onManual, ur
       </div>
       </>}
       {error && <p role="alert" className="text-red-300 text-sm">{error}</p>}
-      <div className="flex justify-between gap-2">
+      {!phone && <div className="flex justify-between gap-2">
         <button disabled={busy} className={btn} onClick={()=>void finish(false,true)}>Chỉnh thủ công</button>
         <button disabled={busy} className="px-4 py-2 rounded-xl bg-[#E89A3C] text-black font-semibold disabled:opacity-40" onClick={()=>void finish(true)}>Lưu cho cặp loa</button>
-      </div>
+      </div>}
     </section>
   </div>;
 }

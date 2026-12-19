@@ -87,6 +87,32 @@ jobs:
           if (-not (Test-Path $exe)) { throw "Desktop executable not found: $exe" }
           if (-not (Test-Path 'preview-package/native/SyncBeat.Native.exe')) { throw "Native WASAPI executable missing" }
           if (-not (Test-Path 'preview-package/wwwroot/index.html')) { throw "React UI missing" }
+      - name: Validate temporary phone link on Windows LAN
+        shell: pwsh
+        run: |
+          $app = Start-Process -FilePath (Resolve-Path 'preview-package/SYNCBEAT-3D-Test.exe') -PassThru
+          try {
+            $ui='http://127.0.0.1:3000'
+            $headers=@{Origin=$ui; 'X-Syncbeat'='phone'}
+            for ($i=0;$i -lt 30;$i++){
+              try { $null=Invoke-WebRequest $ui -TimeoutSec 1;break } catch { Start-Sleep -Milliseconds 400 }
+            }
+            $session=Invoke-RestMethod "$ui/phone/open" -Method Post -Headers $headers
+            $url=$session.urls[0]
+            if(!$url){throw 'No private address'}
+            $headers['X-Pair']=$session.token
+            $page=Invoke-WebRequest $url -NoProxy
+            if ($page.Content -notmatch 'phone-signal.js'){throw 'Phone page missing'}
+            $null=Invoke-RestMethod "$($url)state" -NoProxy
+            $arm=Invoke-RestMethod "$ui/phone/arm" -Method Post -Headers $headers
+            if(!$arm.seen -or $arm.round -ne 1){throw 'Phone detection failed'}
+            $origin=([uri]$url).GetLeftPart([System.UriPartial]::Authority)
+            $null=Invoke-WebRequest "$($url)report/1" -NoProxy -Method Post -Headers @{Origin=$origin} -ContentType 'application/json' -Body '{"delta":65,"quality":70,"delays":[65,66,65]}'
+            $state=Invoke-RestMethod "$ui/phone/status" -Method Post -Headers $headers
+            if($state.report.delta -ne 65){throw 'Reading not delivered'}
+            $null=Invoke-WebRequest "$ui/phone/close" -Method Post -Headers $headers
+            Write-Host 'PASS: QR link, phone page, state, arm, report, close'
+          } finally { if(!$app.HasExited){Stop-Process -Id $app.Id -Force} }
       - name: Add quick start guide
         shell: pwsh
         run: |
