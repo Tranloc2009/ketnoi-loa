@@ -482,7 +482,7 @@ public sealed class ProcessLoopbackSource : IDisposable
     private interface IProcessLoopbackCaptureClient
     {
         [PreserveSig]
-        [PreserveSig] int GetBuffer(out IntPtr ppData, out int pNumFramesToRead, out int pdwFlags, out long pu64DevicePosition, out long pu64QPCPosition);
+        int GetBuffer(out IntPtr ppData, out int pNumFramesToRead, out int pdwFlags, out long pu64DevicePosition, out long pu64QPCPosition);
         [PreserveSig] int ReleaseBuffer(int numFramesRead);
         [PreserveSig] int GetNextPacketSize(out int pNumFramesInNextPacket);
     }

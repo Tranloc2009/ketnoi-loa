@@ -463,6 +463,10 @@ export default function App() {
   // Reopen saved/missing endpoints before every new source. Never substitute a
   // browser/default endpoint for a Windows endpoint ID.
   const ensureNativeOutputs = useCallback(async (onlyEndpointId?: string) => {
+    if (!onlyEndpointId && speakers.some((sp) => !sp.isDemo && sp.sourceNamespace !== 'win')) {
+      showToast('Có loa lưu từ Web Fallback. Hãy xóa loa cũ và thêm lại từ danh sách thiết bị Windows.');
+      return false;
+    }
     const targets = speakers.filter((sp) => sp.sourceNamespace === 'win' && !sp.isDemo && (!onlyEndpointId || sp.endpointId === onlyEndpointId));
     if (targets.length === 0) {
       showToast('Hãy thêm loa Windows thật trước khi phát nhạc.');
