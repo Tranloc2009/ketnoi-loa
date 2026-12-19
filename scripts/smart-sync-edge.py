@@ -30,7 +30,7 @@ async def main():
   runner=web.AppRunner(a);await runner.setup();await web.TCPSite(runner,'127.0.0.1',port).start()
  async with async_playwright() as pw:
   b=await pw.chromium.launch(channel='msedge',args=['--no-sandbox','--mute-audio','--disable-features=AudioServiceOutOfProcess','--enable-unsafe-swiftshader','--autoplay-policy=no-user-gesture-required'])
-  p=await b.new_page(viewport=dict(width=900,height=660));p.on('pageerror',lambda e:print('ERROR',e));p.set_default_timeout(13000)
+  context=await b.new_context(viewport=dict(width=900,height=660));p=await context.new_page();p.on('pageerror',lambda e:print('ERROR',e));p.set_default_timeout(13000)
   p.on('console',lambda m:print('console',m.text[:220]));p.on('requestfailed',lambda r:print('failed',r.url))
   sp=[dict(id=x,endpointId=x,name=x,sourceNamespace='win',volume=.5,muted=False,channelRole='stereo',manualDelayMs=0,compensationDelayMs=0,connectionType='bluetooth',assetId='sony-ult',brand=x,model=x,stagePosition=dict(x=0,z=0,rotationY=0)) for x in ['Sony','Bose']]
   await p.add_init_script('if(!localStorage.syncbeat_3d_state_v1)localStorage.syncbeat_3d_state_v1='+json.dumps(json.dumps(dict(speakers=sp)))+';')
