@@ -1,3 +1,4 @@
+import mimetypes; mimetypes.init(); mimetypes.add_type('text/javascript','.js')
 import asyncio,os,json,struct
 import soundfile as sf
 import numpy as np
@@ -26,8 +27,9 @@ async def main():
  for a,port in [(ui,3000),(app,48731)]:
   runner=web.AppRunner(a);await runner.setup();await web.TCPSite(runner,'127.0.0.1',port).start()
  async with async_playwright() as pw:
-  b=await pw.chromium.launch(channel='msedge',args=['--no-sandbox','--enable-unsafe-swiftshader','--autoplay-policy=no-user-gesture-required'])
+  b=await pw.chromium.launch(channel='msedge',args=['--no-sandbox','--mute-audio','--disable-features=AudioServiceOutOfProcess','--enable-unsafe-swiftshader','--autoplay-policy=no-user-gesture-required'])
   p=await b.new_page();p.on('pageerror',lambda e:print('ERROR',e));p.set_default_timeout(13000)
+  p.on('console',lambda m:print('console',m.text[:220]));p.on('requestfailed',lambda r:print('failed',r.url))
   sp=[dict(id=x,endpointId=x,name=x,sourceNamespace='win',volume=.5,muted=False,channelRole='stereo',manualDelayMs=0,compensationDelayMs=0,connectionType='bluetooth',assetId='sony-ult',brand=x,model=x,stagePosition=dict(x=0,z=0,rotationY=0)) for x in ['Sony','Bose']]
   await p.add_init_script('if(!localStorage.syncbeat_3d_state_v1)localStorage.syncbeat_3d_state_v1='+json.dumps(json.dumps(dict(speakers=sp)))+';')
   await p.goto('http://127.0.0.1:3000/?native=1');await p.wait_for_timeout(1400)
@@ -40,6 +42,10 @@ async def main():
   await p.reload();await p.wait_for_timeout(1400)
   print('saved',await p.evaluate('Object.keys(localStorage).filter(k=>k.includes("ear:")).map(k=>localStorage[k])'))
   await p.locator('input[type=file]').first.set_input_files('song.flac');await p.wait_for_timeout(3200)
+  print('UI',await p.locator('body').inner_text(),len(ws_count),[x for x,y in calls][-10])
+  for i in range(40):
+   if max(packets,default=0)>0.01:break
+   await p.wait_for_timeout(250)
   print('FLAC packets',len(packets),max(packets,default=0),outputs)
   assert max(packets,default=0)>0.01 and outputs['Bose']['manualDelayMs']==100
   await p.get_by_text('Dừng',exact=True).first.click();await p.wait_for_timeout(500)
