@@ -1,4 +1,4 @@
-name: SYNCBEAT Windows Test App
+name: SYNCBEAT Windows v3.0 App
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
 
 jobs:
   package-windows-app:
-    name: Build Portable Windows App
+    name: Build Portable Windows v3.0 App
     runs-on: windows-latest
     permissions:
       contents: read
@@ -25,18 +25,19 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Install JS dependencies
         run: npm install --no-audit --no-fund
-      - run: node scripts/check-phone.mjs
+      - name: Acoustic analyzer tests (v2.3 + v3.0)
+        run: node scripts/check-phone.mjs
       - name: Verify TypeScript
         run: npm run lint
-      - name: Run frontend unit tests
+      - name: Run frontend & DSP optimizer unit tests
         run: npm test
       - name: Build production React frontend
         run: npm run build
-      - name: Verify Windows Native C# tests
+      - name: Verify Windows Native C# tests (v2.3 + v3.0)
         run: dotnet test native/SyncBeat.Native.Tests/SyncBeat.Native.Tests.csproj -c Release --verbosity normal
       - name: Publish Windows Native WASAPI engine
         run: dotnet publish native/SyncBeat.Native.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o preview-package/native
-      - name: Smoke test real native PCM service (no physical speakers)
+      - name: Smoke test real native PCM & v3 DSP snapshot service (no physical speakers)
         shell: pwsh
         run: |
           $proc = Start-Process -FilePath (Resolve-Path 'preview-package/native/SyncBeat.Native.exe') -PassThru -RedirectStandardOutput native-smoke.stdout.log -RedirectStandardError native-smoke.stderr.log
@@ -49,9 +50,17 @@ jobs:
             for ($i = 0; $i -lt 40; $i++) {
               try { $health = Invoke-RestMethod "$api/api/health" -TimeoutSec 1; break } catch { Start-Sleep -Milliseconds 250 }
             }
-            if ($health.version -ne '2.3.0') { throw 'Native health/version failed' }
+            if ($health.version -ne '3.0.0') { throw "Native health/version mismatch: $($health.version)" }
             $session = Invoke-RestMethod "$api/api/session/bootstrap" -Method Post -Headers @{ Origin = $origin } -ContentType 'application/json' -Body '{}'
             if (-not $session.ok) { throw 'Session bootstrap failed' }
+            $authHeaders = @{ Origin = $origin; 'X-SyncBeat-Token' = $session.token }
+            $snap = Invoke-RestMethod "$api/api/calibration/snapshot" -Method Post -Headers $authHeaders -ContentType 'application/json' -Body '{}'
+            if (-not $snap.ok) { throw 'Calibration snapshot failed' }
+            $v3Body = '{"master":{"roomEq":{"bands":[],"preampDb":0,"bypass":true,"presetId":"flat"},"roomEqBypass":true,"bassPlan":{"mode":"sony-bass","bassOwnerEndpointId":"sony","cutoffHz":110,"shelfCutDb":-4,"filterType":"lowshelf","monoBassFold":false,"bypass":false},"revision":3},"speakers":{"sony":{"trimDb":-3.5,"trimBypass":false,"autoEq":null,"autoEqBypass":true}}}'
+            $dsp = Invoke-RestMethod "$api/api/dsp/v3" -Method Post -Headers $authHeaders -ContentType 'application/json' -Body $v3Body
+            if (-not $dsp.ok -or $dsp.snapshot.revision -ne 3) { throw 'DSP v3 apply failed' }
+            $restored = Invoke-RestMethod "$api/api/calibration/restore" -Method Post -Headers $authHeaders -ContentType 'application/json' -Body '{}'
+            if (-not $restored.ok) { throw 'Calibration restore failed' }
             $socket.Options.SetRequestHeader('Origin', $origin)
             $socket.ConnectAsync([Uri]'ws://127.0.0.1:48731/api/pcm', $timeout.Token).GetAwaiter().GetResult()
             $auth = [Text.Encoding]::UTF8.GetBytes($session.token)
@@ -68,7 +77,7 @@ jobs:
             Start-Sleep -Milliseconds 200
             $diag = Invoke-RestMethod "$api/api/diagnostics"
             if ($diag.source.kind -ne 'web-pcm' -or $diag.masterFrames -ne 5120 -or -not $diag.source.hasSignal) { throw 'PCM did not reach master timeline' }
-            Write-Host "PASS: authenticated PCM reached native timeline: $($diag.masterFrames) stereo frames; RMS $($diag.masterRms)"
+            Write-Host "PASS: native v3.0.0 PCM + snapshot/apply/restore verified: $($diag.masterFrames) stereo frames; RMS $($diag.masterRms)"
           } finally {
             $socket.Abort()
             $socket.Dispose()
@@ -87,7 +96,8 @@ jobs:
           if (-not (Test-Path $exe)) { throw "Desktop executable not found: $exe" }
           if (-not (Test-Path 'preview-package/native/SyncBeat.Native.exe')) { throw "Native WASAPI executable missing" }
           if (-not (Test-Path 'preview-package/wwwroot/index.html')) { throw "React UI missing" }
-      - name: Validate temporary phone link on Windows LAN
+          if (-not (Test-Path 'preview-package/wwwroot/phone-worker.js')) { throw "Phone worker missing" }
+      - name: Validate temporary phone link (v2.3 delay + v3 room report + renew + close) on Windows LAN
         shell: pwsh
         run: |
           $app = Start-Process -FilePath (Resolve-Path 'preview-package/SYNCBEAT-3D-Test.exe') -PassThru
@@ -103,54 +113,60 @@ jobs:
             $headers['X-Pair']=$session.token
             $page=Invoke-WebRequest $url -NoProxy
             if ($page.Content -notmatch 'phone-signal.js'){throw 'Phone page missing'}
+            $worker=Invoke-WebRequest "$($url)phone-worker.js" -NoProxy
+            if ($worker.StatusCode -ne 200){throw 'Phone worker missing on LAN listener'}
             $null=Invoke-RestMethod "$($url)state" -NoProxy
-            $arm=Invoke-RestMethod "$ui/phone/arm" -Method Post -Headers $headers
-            if(!$arm.seen -or $arm.round -ne 1){throw 'Phone detection failed'}
+            $renew=Invoke-RestMethod "$ui/phone/renew" -Method Post -Headers $headers
+            if(!$renew.ok){throw 'Renew failed'}
+            $arm=Invoke-RestMethod "$ui/phone/arm" -Method Post -Headers $headers -ContentType 'application/json' -Body '{"mode":"v3-room","positionIndex":0,"totalPositions":3,"speakerA":"Sony","speakerB":"Bose","recordSec":20}'
+            if(!$arm.seen -or $arm.round -ne 1 -or $arm.recordSec -ne 20){throw 'Phone v3 arm failed'}
             $origin=([uri]$url).GetLeftPart([System.UriPartial]::Authority)
-            $null=Invoke-WebRequest "$($url)report/1" -NoProxy -Method Post -Headers @{Origin=$origin} -ContentType 'application/json' -Body '{"delta":65,"quality":70,"delays":[65,66,65]}'
+            $bands=@(50,63,80,100,125,160,200,250,315,400,500,630,800,1000,1250,1600,2000,2500,3150,4000,5000,6300,8000,10000,12500)
+            $flat=@(-20,-20,-20,-20,-20,-20,-20,-20,-20,-20,-20,-20,-20,-20,-20,-20,-20,-20,-20,-20,-20,-20,-20,-20,-20)
+            $snr=@(35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35)
+            $body=@{mode='v3-room';planVersion='syncbeat-plan-v3';positionIndex=0;sampleRateHz=48000;durationSec=20;clockDriftPpm=0;clipSamples=0;noiseFloorDbfs=-60;delta=65;delays=@(65,66,65);quality=80;relativeLevelDb=4.2;levelReliable=$true;agcWarning=$false;aRepeatDiffDb=0.2;bRepeatDiffDb=0.3;bandsHz=$bands;magA=$flat;magB=$flat;magSum=$flat;snrA=$snr;snrB=$snr;snrSum=$snr} | ConvertTo-Json -Compress
+            $null=Invoke-WebRequest "$($url)report-v3/1" -NoProxy -Method Post -Headers @{Origin=$origin} -ContentType 'application/json' -Body $body
             $state=Invoke-RestMethod "$ui/phone/status" -Method Post -Headers $headers
-            if($state.report.delta -ne 65){throw 'Reading not delivered'}
+            if($state.reportV3.delta -ne 65 -or $state.reportV3.relativeLevelDb -ne 4.2){throw 'v3 room reading not delivered'}
             $null=Invoke-WebRequest "$ui/phone/close" -Method Post -Headers $headers
-            Write-Host 'PASS: QR link, phone page, state, arm, report, close'
+            Write-Host 'PASS: QR link, phone page, worker, renew, arm v3, report-v3, close'
           } finally { if(!$app.HasExited){Stop-Process -Id $app.Id -Force} }
-      - name: Add quick start guide
+      - name: Add quick start guide and checksum manifest
         shell: pwsh
         run: |
           @'
-          SYNCBEAT 3D - SMART SYNC v2.3.0 (WIN-X64)
-          ====================================
-          1. Extract the entire ZIP to a normal folder (do not run inside ZIP).
-          2. Double click SYNCBEAT-3D-Test.exe.
-          3. Windows SmartScreen may request verification because this test build is unsigned.
-          4. Wait until Edge opens the SYNCBEAT window; if Edge is unavailable, default browser opens.
-          5. Configure Windows Bluetooth speakers first, then add them in SYNCBEAT.
-          6. Exit any OLD SYNCBEAT tray instance before opening this build. Add both Windows endpoints.
-          6a. First try the built-in PCM reference track (FLAC Library). Both outputs should play.
-          6b. For YouTube: open YouTube from the app (same browser), click capture, choose the YouTube TAB and share tab audio.
-          6c. FLAC/WAV imports are decoded in the browser and sent as PCM to WASAPI.
-          7. To close completely, right-click the SYNCBEAT tray icon and choose Thoat SYNCBEAT.
-          8. Logs: %LOCALAPPDATA%\SYNCBEAT3D\logs\portable-launcher.log
+          SYNCBEAT 3D v3.0.0 — PORTABLE WINDOWS X64
+          =========================================
+          1. Giai nen TOAN BO file ZIP ra mot thu muc binh thuong (khong chay truc tiep trong ZIP).
+          2. Thoat ban SYNCBEAT cu o khay he thong (neu co) truoc khi mo ban 3.0.0.
+          3. Nhap dup SYNCBEAT-3D-Test.exe (ban test chua ky so — SmartScreen co the canh bao).
+          4. Cho Edge mo cua so SYNCBEAT 3.0.
+          5. Ket noi hai loa Bluetooth tren Windows (Sony SRS-XP500 / Bose Flex SE SoundLink), roi them ca hai trong app.
+          6. Bam "Can phong bang iPhone" (hoac "QR can phong" o cua so nho) de quet QR tren cung mang Wi-Fi rieng.
+             - Neu mang Wi-Fi chan LAN, dung tab "Nhap ban thu tren PC" hoac nut "Can loa A/B" bang tai.
+          7. Sau khi do, kiem tra 4 the (Khop nhip, Can am luong, Bass Sony, Can phong), nghe thu A/B va bam "Giu cau hinh".
+          8. Phat YouTube (Chia se tab) hoac import FLAC / WAV / MP3 — hai loa dung chung cau hinh phong da luu.
+          9. Thoat hoan toan: nhap phai bieu tuong SYNCBEAT o khay he thong -> "Thoat SYNCBEAT".
+          10. Nhat ky: %LOCALAPPDATA%\SYNCBEAT3D\logs\portable-launcher.log
 
-          LIMITATIONS:
-          - This test build is NOT a signed Windows installer.
-          - FLAC is decoded to 48 kHz stereo PCM; native lossless bit-perfect mode is not claimed.
-          - Multi-speaker Bluetooth and process capture require real hardware verification.
-          - Tab capture needs Chrome/Edge and user permission. Use Dong bo > A/B to tune by ear. Buffer correction runs continuously.
-          - Audio engine stays local. QR iPhone temporarily opens TCP 48732 on private LAN addresses for 5 minutes.
-          - QR iPhone: use trusted Wi-Fi, scan QR, start test on PC, record 9 seconds, verify and save.
-          - Only numerical measurements are sent. Optional CKEY review sends metrics only to api.xah.io.
+          GIOI HAN:
+          - Ban build chua ky so (unsigned).
+          - Can xac minh thuc te tren cap loa vat ly Sony SRS-XP500 + Bose Flex SE va Safari iPhone.
+          - Chi so lieu do duoc gui qua Wi-Fi noi bo (TCP 48732 tam thoi). Khong gui video/am thanh/API key.
+          - AI CKEY (api.xah.io) hoan toan tuy chon, khong bat buoc va khong luu khoa.
           '@ | Set-Content -Path 'preview-package/READ_ME_FIRST.txt' -Encoding utf8
+          Get-FileHash 'preview-package/SYNCBEAT-3D-Test.exe','preview-package/native/SyncBeat.Native.exe' -Algorithm SHA256 |
+            Format-Table -AutoSize | Out-String | Set-Content -Path 'preview-package/SHA256SUMS.txt' -Encoding utf8
       - name: Upload Windows portable ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: SYNCBEAT-3D-Windows-PhoneSync-2.3.0
+          name: SYNCBEAT-3D-Windows-v3.0.0
           path: preview-package/
           if-no-files-found: error
           retention-days: 14
 
-
   smart-sync-edge:
-    name: Edge - A-B calibration, FLAC, simulated tab
+    name: Edge E2E — v3 Room Calibration, A-B, FLAC, Tab Capture & Responsive Screenshots
     runs-on: windows-latest
     timeout-minutes: 10
     permissions:
@@ -167,3 +183,11 @@ jobs:
       - run: npm install --no-audit --no-fund
       - run: npm run build
       - run: python -X utf8 scripts/smart-sync-edge.py
+      - name: Upload real Edge UI screenshots
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: SYNCBEAT-3D-v3-Screenshots
+          path: docs/screenshots/
+          if-no-files-found: ignore
+          retention-days: 14

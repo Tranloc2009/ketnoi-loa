@@ -14,8 +14,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
-      - run: npm ci
+      - run: npm install --no-audit --no-fund
+      - run: node scripts/check-phone.mjs
       - run: npm run lint
       - run: npm test
       - run: npm run build
@@ -34,5 +34,5 @@ jobs:
           dotnet restore native/SyncBeat.Native.Tests/SyncBeat.Native.Tests.csproj
       - name: Build Windows Native Audio Engine (Release)
         run: dotnet build native/SyncBeat.Native.csproj -c Release --no-restore
-      - name: Run C# DSP & Fan-Out Unit Tests (T01-T04, T06)
+      - name: Run C# DSP & Fan-Out Unit Tests (v2.3 + v3.0)
         run: dotnet test native/SyncBeat.Native.Tests/SyncBeat.Native.Tests.csproj -c Release --no-restore --verbosity normal
