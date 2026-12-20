@@ -133,6 +133,12 @@ export function RoomCalibrationModal({
   const tokenRef = useRef('');
   const snapshotTakenRef = useRef(false);
   const savingRef = useRef(false);
+  const pollHandlerRef = useRef<{
+    ingest: (rep: RoomReportV3, pointIdx: number) => void;
+    activePointIdx: number;
+    first: SpeakerConfig;
+    second: SpeakerConfig;
+  } | null>(null);
 
   const totalPositions = mode === 'multi-room' ? targetPoints : 1;
   const srA = diagnostics?.branches.find((b) => b.endpointId === first?.endpointId)?.sampleRateHz ?? 48000;
@@ -202,7 +208,8 @@ export function RoomCalibrationModal({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, waiting, onClose]);
 
-  // Poll PhoneLink session status for incoming v2.3 delay or v3 room measurements
+  // Poll PhoneLink session status for incoming v2.3 delay or v3 room measurements.
+  // Keep a stable interval independent of the 1s countdown clock re-renders!
   useEffect(() => {
     if (!open || !link) return;
     let busyPoll = false;
@@ -220,21 +227,22 @@ export function RoomCalibrationModal({
         setSeen(Boolean(state.seen));
         if (state.expiresAtMs) setExpiresAtMs(state.expiresAtMs);
 
-        if (activeRoundRef.current && state.round === activeRoundRef.current) {
+        const h = pollHandlerRef.current;
+        if (h && activeRoundRef.current && state.round === activeRoundRef.current) {
           if (state.reportV3) {
             activeRoundRef.current = 0;
             setWaiting(false);
             void controlNativePlayback('stop', undefined, nativeUrl);
-            ingestRoomReport(state.reportV3, activePointIdx);
+            h.ingest(state.reportV3, h.activePointIdx);
           } else if (state.report) {
             activeRoundRef.current = 0;
             setWaiting(false);
             void controlNativePlayback('stop', undefined, nativeUrl);
             setQuickDelayResult({ delta: state.report.delta, quality: state.report.quality });
-            const curOffset = first.manualDelayMs + first.compensationDelayMs - second.manualDelayMs - second.compensationDelayMs;
+            const curOffset = h.first.manualDelayMs + h.first.compensationDelayMs - h.second.manualDelayMs - h.second.compensationDelayMs;
             const nextOffset = Math.max(-300, Math.min(300, Math.abs(state.report.delta) <= 3 ? curOffset : curOffset + state.report.delta));
-            const nextA = { ...first, manualDelayMs: Math.max(0, Math.round(nextOffset)), compensationDelayMs: 0 };
-            const nextB = { ...second, manualDelayMs: Math.max(0, Math.round(-nextOffset)), compensationDelayMs: 0 };
+            const nextA = { ...h.first, manualDelayMs: Math.max(0, Math.round(nextOffset)), compensationDelayMs: 0 };
+            const nextB = { ...h.second, manualDelayMs: Math.max(0, Math.round(-nextOffset)), compensationDelayMs: 0 };
             await Promise.all([updateNativeOutput(nextA, nativeUrl), updateNativeOutput(nextB, nativeUrl)]);
             setStatus(
               Math.abs(state.report.delta) <= 3
@@ -253,9 +261,9 @@ export function RoomCalibrationModal({
       } finally {
         busyPoll = false;
       }
-    }, 900);
+    }, 650);
     return () => window.clearInterval(id);
-  });
+  }, [open, link, nativeUrl]);
 
   if (!open || pair.length !== 2) return null;
 
@@ -300,6 +308,7 @@ export function RoomCalibrationModal({
       return next;
     });
   };
+  pollHandlerRef.current = { ingest: ingestRoomReport, activePointIdx, first, second };
 
   const handleStartProbe = async (pointIdx = activePointIdx) => {
     setError('');

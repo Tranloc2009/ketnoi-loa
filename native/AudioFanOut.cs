@@ -503,9 +503,11 @@ public sealed class AudioFanOutEngine : IDisposable
 
     public IReadOnlyCollection<SpeakerBranchProcessor> Branches => _branches.Values.ToArray();
 
-    public void ApplyV3Snapshot(MasterV3LayerDto master, IReadOnlyDictionary<string, SpeakerV3LayerDto>? speakers, bool snapImmediate = false)
+    public void ApplyV3Snapshot(MasterV3LayerDto master, IReadOnlyDictionary<string, SpeakerV3LayerDto>? speakers, bool snapImmediate = false, bool preserveRevision = false)
     {
-        long nextRev = master.Revision > 0 ? master.Revision : Interlocked.Increment(ref _v3Revision);
+        long nextRev = preserveRevision
+            ? master.Revision
+            : (master.Revision > 0 ? master.Revision : Interlocked.Increment(ref _v3Revision));
         Interlocked.Exchange(ref _v3Revision, nextRev);
         var updatedMaster = master with { Revision = nextRev };
         Volatile.Write(ref _masterV3, updatedMaster);
@@ -517,7 +519,23 @@ public sealed class AudioFanOutEngine : IDisposable
         };
         RoomEq.UpdateConfig(cappedRoom, MasterTimeline.MasterSampleRate, snapImmediate);
 
-        if (speakers != null)
+        if (preserveRevision)
+        {
+            _savedSpeakerV3.Clear();
+            foreach (var br in _branches.Values)
+            {
+                if (speakers != null && speakers.TryGetValue(br.EndpointId, out var restored))
+                {
+                    _savedSpeakerV3[br.EndpointId] = restored;
+                    br.V3Dsp.UpdateSpeakerLayers(restored, snapImmediate);
+                }
+                else
+                {
+                    br.V3Dsp.UpdateSpeakerLayers(new SpeakerV3LayerDto(), snapImmediate);
+                }
+            }
+        }
+        else if (speakers != null)
         {
             foreach (var kv in speakers)
             {

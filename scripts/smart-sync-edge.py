@@ -180,7 +180,8 @@ async def main():
       'if(!localStorage.syncbeat_3d_state_v1)localStorage.syncbeat_3d_state_v1=' + json.dumps(json.dumps(dict(speakers=sp))) + ';'
     )
     await p.goto('http://127.0.0.1:3000/?native=1')
-    await p.wait_for_timeout(1600)
+    await p.get_by_text('WINDOWS NATIVE', exact=False).first.wait_for(timeout=15000)
+    await p.wait_for_timeout(800)
     await p.screenshot(path='docs/screenshots/desktop-1280x720.png')
 
     # Legacy Ear Calibration A/B preserved
@@ -234,6 +235,8 @@ async def main():
     await p.set_viewport_size(dict(width=1280, height=720))
     await p.goto('http://127.0.0.1:3000/?native=1&restart=1')
     await p.get_by_text('WINDOWS NATIVE', exact=False).first.wait_for(timeout=15000)
+    await p.wait_for_timeout(500)
+    print('STEP: opening Room Calibration v3', flush=True)
     await p.get_by_text('Cân phòng bằng iPhone', exact=True).click()
     await p.get_by_text('Đã kết nối iPhone', exact=True).wait_for()
     await p.get_by_text('Đo nhanh (Tại chỗ ngồi)', exact=True).click()
@@ -242,10 +245,10 @@ async def main():
     await p.screenshot(path='docs/screenshots/room-calibration-v3.png')
     assert any(x.endswith('sources/select') and y.get('signalKind') == 'phone-room-v3' for x, y in calls)
     await p.get_by_text('Giữ cấu hình', exact=True).click()
-    await p.wait_for_timeout(400)
+    await p.wait_for_timeout(500)
     assert outputs['Bose Flex SE']['manualDelayMs'] == 172, outputs
     assert await p.evaluate('Object.keys(localStorage).some(k => k.includes("syncbeat:room:v3:"))')
-    print('PASS v3 QR room calibration, 4 summary cards, response chart, and persisted v3 profile')
+    print('PASS v3 QR room calibration, 4 summary cards, response chart, and persisted v3 profile', flush=True)
 
     # Phone mobile screenshots & real WAV decode on phone.html
     phone = await context.new_page(viewport=dict(width=390, height=844))

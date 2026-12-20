@@ -285,7 +285,7 @@ public class AudioEngineTests
         engine.PushMasterPcm(block, 48000, "win-sony", phone: true, partnerEndpointId: "win-bose");
 
         sony.PullFrames(1024);
-        bose.PullFrames(940);
+        bose.PullFrames(900);
         Assert.Contains(sony.CapturedSamples, s => s > 0.05f);
         Assert.Contains(bose.CapturedSamples, s => s < -0.05f);
     }
@@ -318,6 +318,7 @@ public class AudioEngineTests
             sine60[i * 2 + 1] = v;
         }
         engine.PushMasterPcm(sine60, 48000);
+        sony.PullFrames(4800);
         bose.PullFrames(4400);
         Assert.Equal("owner", engine.Branches.First(b => b.EndpointId == "sony").V3Dsp.BassRole);
         Assert.Equal("cut", boseBranch.V3Dsp.BassRole);

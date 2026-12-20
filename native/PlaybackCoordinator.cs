@@ -264,7 +264,7 @@ public sealed class PlaybackCoordinator : IDisposable
                 if (_fanOut.TryGetBranch(kv.Key, out var branch) && branch != null)
                     branch.UpdateSettings(kv.Value);
             }
-            _fanOut.ApplyV3Snapshot(snap.V3Dsp.Master, snap.V3Dsp.Speakers);
+            _fanOut.ApplyV3Snapshot(snap.V3Dsp.Master, snap.V3Dsp.Speakers, snapImmediate: false, preserveRevision: true);
         }
         return true;
     }
