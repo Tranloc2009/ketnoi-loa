@@ -1,5 +1,6 @@
 import {useState,useEffect,useRef} from 'react';
 import {QRCodeSVG} from 'qrcode.react';
+import {DEFAULT_NATIVE_LOOPBACK_URL,requestCkeyPlacementAdvice} from './audio/nativeBridge';
 
 type Report={delta:number;quality:number;delays:number[]};
 type Link={token:string;urls:string[]};
@@ -16,7 +17,7 @@ export function PhoneSync({start,stop,apply,offset,busy,save,back}:{
  const [link,setLink]=useState<Link>(),[index,setIndex]=useState(0),[seen,setSeen]=useState(false);
  const [status,setStatus]=useState('Đang tạo QR…'),[last,setLast]=useState<Report>();
  const [ready,setReady]=useState(false),[waiting,setWaiting]=useState(false);
- const [key,setKey]=useState(''),[model,setModel]=useState(''),[ai,setAi]=useState('');
+ const [ai,setAi]=useState('');
  const active=useRef(0),pending=useRef(false),alive=useRef(true);
  const current=useRef({apply,offset,stop});current.current={apply,offset,stop};
  useEffect(()=>{
@@ -74,18 +75,19 @@ export function PhoneSync({start,stop,apply,offset,busy,save,back}:{
    finally{pending.current=false;setWaiting(false)}
  }
  async function review(){
-   if(!last||!key.trim()||!model.trim())return;
-   setAi('Đang hỏi CKEY…');
+   if(!last)return;
+   setAi('Đang hỏi dịch vụ CKEY cục bộ (DPAPI)…');
    try{
-     const r=await fetch('https://api.xah.io/v1/chat/completions',{method:'POST',redirect:'error',credentials:'omit',referrerPolicy:'no-referrer',
-       headers:{Authorization:'Bearer '+key.trim(),'Content-Type':'application/json'},
-       body:JSON.stringify({model:model.trim(),messages:[{role:'user',content:'Đánh giá ngắn bằng tiếng Việt mức ổn định của các phép đo lệch âm thanh bên dưới. delays là ms loa dưới đến sau loa trên trước bù, quality là điểm tương quan 0-100. Chỉ khuyên lưu khi lệch trong ±3 ms và độ phân tán nhỏ, nếu không đề nghị đo lại sau bù. Không đoán tên loa. '+JSON.stringify(last)}]}),signal:AbortSignal.timeout(25000)});
-     if(!r.ok)throw Error();
-     const answer=(await r.json()).choices?.[0]?.message?.content;
-     if(typeof answer!=='string'||!answer.trim())throw Error();
-     setAi(answer.slice(0,800));
-   }catch{setAi('Không gọi được CKEY. Kiểm tra key, model hoặc quyền truy cập từ trình duyệt. Phép đo cục bộ vẫn hoạt động.')}
-   finally{setKey('')}
+     const res=await requestCkeyPlacementAdvice({
+       metrics:{relativeDeltaMs:last.delta,confidence:last.quality,pointsCount:1,delaysCount:last.delays.length},
+       layout:null,includePhoto:false,photoDataUrl:null,
+     },DEFAULT_NATIVE_LOOPBACK_URL);
+     if(res?.ok&&res.advice){
+       setAi(`${res.advice.instructionVi} (${res.advice.reasonVi})`);
+     }else{
+       setAi(res?.error||'Chưa cấu hình CKEY trong Cài đặt → AI & Kết nối. Phép đo cục bộ vẫn hoạt động đầy đủ.');
+     }
+   }catch{setAi('Không gọi được dịch vụ CKEY cục bộ. Phép đo cục bộ vẫn hoạt động.')}
  }
  const btn='rounded-xl bg-white/10 px-3 py-2 text-sm disabled:opacity-40';
  return <div className="space-y-3 text-sm">
@@ -103,10 +105,8 @@ export function PhoneSync({start,stop,apply,offset,busy,save,back}:{
    <button className={btn} disabled={!ready||busy||waiting} onClick={save}>Lưu cho cặp loa</button>
    </div>
    {last&&<div className="space-y-2"><p>Lần đo vừa rồi · {last.delays.length} cặp · lệch {last.delta} ms · tương quan {last.quality}%</p>
-   <details><summary className="cursor-pointer text-orange-300">AI CKEY đánh giá số đo · tùy chọn</summary>
-   <p className="my-2 text-xs">Gửi số đo và yêu cầu tới api.xah.io khi bấm bên dưới. Có thể tốn phí. Khóa chỉ dùng cho lần gọi này.</p>
-   <div className="flex gap-2"><input className="w-1/2 bg-black p-2" placeholder="Model CKEY" value={model} onChange={e=>setModel(e.target.value)}/>
-   <input type="password" autoComplete="off" className="w-1/2 bg-black p-2" placeholder="API key" value={key} onChange={e=>setKey(e.target.value)}/></div>
-   <button className={btn} disabled={!model.trim()||!key.trim()||waiting||!ready||ai==='Đang hỏi CKEY…'} onClick={review}>Đánh giá bằng CKEY</button><p>{ai}</p></details></div>}
+   <details><summary className="cursor-pointer text-orange-300">AI CKEY đánh giá số đo · dùng khóa DPAPI đã cấu hình</summary>
+   <p className="my-2 text-xs">Sử dụng khóa CKEY đã thiết lập một lần trong Cài đặt → AI &amp; Kết nối (Windows DPAPI). Không nhập khóa trên trình duyệt.</p>
+   <button className={btn} disabled={waiting||!ready||ai.startsWith('Đang hỏi')} onClick={review}>Đánh giá bằng CKEY</button><p>{ai}</p></details></div>}
  </div>
 }

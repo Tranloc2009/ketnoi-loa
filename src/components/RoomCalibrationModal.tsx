@@ -17,6 +17,7 @@ import {
   applyNativeV3Dsp,
   captureNativeCalibrationSnapshot,
   controlNativePlayback,
+  requestCkeyPlacementAdvice,
   restoreNativeCalibrationSnapshot,
   selectNativeSource,
   updateNativeOutput,
@@ -123,9 +124,7 @@ export function RoomCalibrationModal({
   const [previewBypass, setPreviewBypass] = useState(false);
   const [quickDelayResult, setQuickDelayResult] = useState<{ delta: number; quality: number } | null>(null);
 
-  // Optional CKEY review state (in-memory only, cleared immediately after request)
-  const [ckeyModel, setCkeyModel] = useState('');
-  const [ckeyKey, setCkeyKey] = useState('');
+  // Optional CKEY review state (routed exclusively through Windows Native DPAPI gateway!)
   const [ckeyText, setCkeyText] = useState('');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -485,44 +484,38 @@ export function RoomCalibrationModal({
   };
 
   const handleCkeyReview = async () => {
-    if (!draft || !ckeyModel.trim() || !ckeyKey.trim()) return;
-    setCkeyText('Đang gửi số liệu ẩn danh tới CKEY…');
+    if (!draft) return;
+    setCkeyText('Đang gửi số liệu ẩn danh qua Windows Native CKEY (DPAPI)…');
     try {
-      // Strictly metrics-only payload (no endpointIds, no names, no audio, no paths)
       const metricsOnly = {
         relativeDeltaMs: draft.relativeDeltaMs,
         levelDiffDb: draft.levelTrim.measuredDiffDb,
         levelReliable: draft.levelTrim.reliable,
         confidence: draft.confidence,
-        points: draft.reports.length,
+        pointsCount: draft.reports.length,
         autoEqBandsA: draft.autoEqA.bands.length,
         autoEqBandsB: draft.autoEqB.bands.length,
         roomEqBands: draft.roomEq.bands.length,
-        roomEqBypassed: draft.layerBypass.roomEq,
+        verified: draft.verification === 'verified',
       };
-      const res = await fetch('https://api.xah.io/v1/chat/completions', {
-        method: 'POST',
-        redirect: 'error',
-        credentials: 'omit',
-        referrerPolicy: 'no-referrer',
-        headers: { Authorization: 'Bearer ' + ckeyKey.trim(), 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: ckeyModel.trim(),
-          messages: [{
-            role: 'user',
-            content: 'Đánh giá ngắn gọn bằng tiếng Việt độ tin cậy kết quả cân phòng sau đây. Không đoán tên loa hay kích thước phòng. ' + JSON.stringify(metricsOnly),
-          }],
-        }),
-        signal: AbortSignal.timeout(25000),
-      });
-      if (!res.ok) throw new Error();
-      const text = (await res.json()).choices?.[0]?.message?.content;
-      if (typeof text !== 'string' || !text.trim()) throw new Error();
-      setCkeyText(text.slice(0, 800));
+      const res = await requestCkeyPlacementAdvice(
+        {
+          metrics: metricsOnly,
+          layout: null,
+          includePhoto: false,
+          photoDataUrl: null,
+        },
+        nativeUrl,
+      );
+      if (res?.ok && res.advice) {
+        setCkeyText(`${res.advice.instructionVi} (${res.advice.reasonVi})`);
+      } else {
+        setCkeyText(
+          res?.error ?? 'Chưa cấu hình CKEY trong Cài đặt → AI & Kết nối. DSP cục bộ vẫn hoạt động đầy đủ.',
+        );
+      }
     } catch {
-      setCkeyText('Không gọi được CKEY (kiểm tra key, model hoặc CORS). DSP cục bộ vẫn hoạt động đầy đủ.');
-    } finally {
-      setCkeyKey('');
+      setCkeyText('Không gọi được dịch vụ CKEY cục bộ. DSP cục bộ vẫn hoạt động đầy đủ.');
     }
   };
 
@@ -959,36 +952,21 @@ export function RoomCalibrationModal({
                 </ul>
               )}
 
-              {/* Optional CKEY review */}
+              {/* Optional CKEY review via Windows Native DPAPI gateway */}
               <details className="rounded-xl bg-[#0D1015] border border-white/8 p-3 text-xs">
                 <summary className="cursor-pointer font-medium text-[#FFD08D]">
-                  AI CKEY đánh giá số liệu (tùy chọn, không bắt buộc)
+                  AI CKEY đánh giá số liệu (dùng khóa DPAPI trong Cài đặt)
                 </summary>
                 <p className="text-[#9AA3B2] mt-2">
-                  Chỉ gửi số đo ẩn danh (độ lệch, chênh mức, số filter) tới <code>api.xah.io</code> khi bạn bấm. Có thể phát sinh phí API. Khóa chỉ dùng một lần trong RAM và tự xóa sau khi gọi.
+                  Chỉ gửi số đo ẩn danh qua dịch vụ Windows Native cục bộ (đã mã hóa khóa bằng DPAPI). Không nhập API key trong trình duyệt.
                 </p>
                 <div className="flex flex-wrap gap-2 mt-2">
-                  <input
-                    className="flex-1 min-w-[140px] rounded-lg bg-[#151A22] border border-white/10 px-2.5 py-1.5"
-                    placeholder="Tên model CKEY"
-                    value={ckeyModel}
-                    onChange={(e) => setCkeyModel(e.target.value)}
-                  />
-                  <input
-                    type="password"
-                    autoComplete="off"
-                    className="flex-1 min-w-[140px] rounded-lg bg-[#151A22] border border-white/10 px-2.5 py-1.5"
-                    placeholder="API key (không lưu)"
-                    value={ckeyKey}
-                    onChange={(e) => setCkeyKey(e.target.value)}
-                  />
                   <button
                     type="button"
-                    disabled={!ckeyModel.trim() || !ckeyKey.trim()}
                     onClick={() => void handleCkeyReview()}
-                    className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-40"
+                    className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20"
                   >
-                    Đánh giá
+                    Đánh giá bằng CKEY
                   </button>
                 </div>
                 {ckeyText && <p className="mt-2 text-[#D2D6DC] leading-relaxed">{ckeyText}</p>}

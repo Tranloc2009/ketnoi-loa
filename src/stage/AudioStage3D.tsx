@@ -19,6 +19,7 @@ interface AudioStage3DProps {
   graphicsQuality: GraphicsQuality;
   isPlaying: boolean;
   ecoPaused: boolean;
+  measuringPaused?: boolean;
   sampleAudio: () => {
     telemetry: VisualizerTelemetry;
     speakerLevels: Record<string, number>;
@@ -57,6 +58,7 @@ export function AudioStage3D({
   graphicsQuality,
   isPlaying,
   ecoPaused,
+  measuringPaused = false,
   sampleAudio,
   onSelectSpeaker,
   onStageReady,
@@ -72,6 +74,7 @@ export function AudioStage3D({
     graphicsQuality,
     isPlaying,
     ecoPaused,
+    measuringPaused,
     sampleAudio,
     onSelectSpeaker,
     onStageReady,
@@ -83,6 +86,7 @@ export function AudioStage3D({
     graphicsQuality,
     isPlaying,
     ecoPaused,
+    measuringPaused,
     sampleAudio,
     onSelectSpeaker,
     onStageReady,
@@ -554,6 +558,11 @@ export function AudioStage3D({
       frameId = window.setTimeout(poll, 5);
     };
 
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
     const tick = () => {
       if (disposed) return;
 
@@ -566,12 +575,21 @@ export function AudioStage3D({
         selectedSpeakerId: selId,
         stageTheme: curThemeId,
         ecoPaused: isEco,
+        measuringPaused: isMeasuring,
         sampleAudio: getAudio,
       } = propsRef.current;
 
       // In eco / tray-minimized mode, skip 3D rendering to save CPU/GPU for Audio Engine
       if (isEco || document.hidden) {
         frameId = window.setTimeout(tick, 350);
+        return;
+      }
+
+      // During acoustic measurement, render calmly at low cadence (~6 fps) so audio thread keeps 100% priority
+      if (isMeasuring) {
+        controls.update();
+        renderer.render(scene, camera);
+        frameId = window.setTimeout(tick, 160);
         return;
       }
 
@@ -662,8 +680,11 @@ export function AudioStage3D({
           lm.emissiveIntensity = isDisconnected || isMuted ? 0.05 : 0.28 + spLevel * 1.65;
         }
 
-        // Physical woofer cone excursion driven by real bass energy * per-speaker level
-        const punch = isDisconnected || isMuted ? 0 : telemetry.bass * Math.max(0.25, spLevel) * 0.055;
+        // Physical woofer cone excursion driven by real bass energy * per-speaker level (disabled under reduced-motion)
+        const punch =
+          reducedMotion || isDisconnected || isMuted || !telemetry.hasSignal
+            ? 0
+            : telemetry.bass * Math.max(0.25, spLevel) * 0.055;
         for (let i = 0; i < rig.bassCones.length; i++) {
           const cone = rig.bassCones[i];
           const baseScale = rig.baseConeScales[i];
