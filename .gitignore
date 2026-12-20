@@ -16,3 +16,5 @@ assets/blender/*.blend2
 assets/references/
 assets/textures/
 assets/renders/
+__pycache__/
+*.pyc

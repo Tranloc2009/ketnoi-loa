@@ -142,6 +142,7 @@ export function buildSpeakerRig(
   maxAnisotropy = 4,
   initialLod: LodLevel = 0,
   onAssetProgress?: (ratio: number) => void,
+  skipGlb = false,
 ): SpeakerRigHandles {
   const root = new THREE.Group();
   root.userData.speakerId = speakerId;
@@ -699,34 +700,36 @@ export function buildSpeakerRig(
   let activeLod: LodLevel = initialLod;
   let lodRequestSeq = 0;
 
-  // Upgrade procedural pedestal asynchronously to turned brushed-metal Blender speaker-pedestal.glb!
-  void loadClonedSceneGlb(PEDESTAL_GLB_URL, {
-    normalizeBottomCenter: true,
-    maxAnisotropy,
-    receiveShadow: true,
-    castShadow: true,
-  }).then((loadedPed) => {
-    if (!loadedPed) return;
-    if (disposed) {
-      loadedPed.dispose();
-      return;
-    }
-    pedGlbDispose = loadedPed.dispose;
-    // Unit pedestal in Blender has radius = 0.25 m, height = 0.10 m
-    loadedPed.group.scale.set(pedestalRadius / 0.25, pedestalHeight / 0.10, pedestalRadius / 0.25);
-    // Keep soft floor contact shadow disc (index 0); hide procedural drum meshes replaced by Blender GLB
-    for (let i = 1; i < pedestalGroup.children.length; i++) {
-      pedestalGroup.children[i].visible = false;
-    }
-    pedestalGroup.add(loadedPed.group);
-    for (const m of loadedPed.materials) {
-      if ((m.name || '').toLowerCase().includes('amber') || (m.name || '').toLowerCase().includes('trim')) {
-        m.emissive = new THREE.Color(accentHex);
-        m.emissiveIntensity = 0.12;
-        pedestalAccentMats.push(m);
+  // Upgrade procedural pedestal asynchronously to turned brushed-metal Blender speaker-pedestal.glb on real GPUs!
+  if (!skipGlb) {
+    void loadClonedSceneGlb(PEDESTAL_GLB_URL, {
+      normalizeBottomCenter: true,
+      maxAnisotropy,
+      receiveShadow: true,
+      castShadow: true,
+    }).then((loadedPed) => {
+      if (!loadedPed) return;
+      if (disposed) {
+        loadedPed.dispose();
+        return;
       }
-    }
-  });
+      pedGlbDispose = loadedPed.dispose;
+      // Unit pedestal in Blender has radius = 0.25 m, height = 0.10 m
+      loadedPed.group.scale.set(pedestalRadius / 0.25, pedestalHeight / 0.10, pedestalRadius / 0.25);
+      // Keep soft floor contact shadow disc (index 0); hide procedural drum meshes replaced by Blender GLB
+      for (let i = 1; i < pedestalGroup.children.length; i++) {
+        pedestalGroup.children[i].visible = false;
+      }
+      pedestalGroup.add(loadedPed.group);
+      for (const m of loadedPed.materials) {
+        if ((m.name || '').toLowerCase().includes('amber') || (m.name || '').toLowerCase().includes('trim')) {
+          m.emissive = new THREE.Color(accentHex);
+          m.emissiveIntensity = 0.12;
+          pedestalAccentMats.push(m);
+        }
+      }
+    });
+  }
 
   const clearNonLightModelChildren = () => {
     for (const child of [...modelGroup.children]) {
@@ -744,7 +747,7 @@ export function buildSpeakerRig(
   };
 
   const applySpeakerLod = (targetLod: LodLevel) => {
-    if (!hasGlbForShape(shapeId)) return;
+    if (skipGlb || !hasGlbForShape(shapeId)) return;
     const reqId = ++lodRequestSeq;
     activeLod = targetLod;
     void loadClonedSpeakerGlb(shapeId, targetLod, maxAnisotropy, onAssetProgress).then((loaded) => {

@@ -513,8 +513,9 @@ export function RoomDesigner3D({
       });
     };
 
-    // Load Blender modular furniture matching selected roomPreset ('living' | 'bedroom' | 'studio')
-    if (roomPreset === 'living') {
+    // Load Blender modular furniture matching selected roomPreset ('living' | 'bedroom' | 'studio') on real GPUs
+    // (on CPU SwiftShader, keep instant procedural furniture & speakers so modal interactions stay 100% responsive!)
+    if (!isSoftwareGl && roomPreset === 'living') {
       // Replace procedural sofa, credenza, lamp, side table, plant & add pleated curtains!
       mountFurnGlb('sofa.glb', sofaGroup, [0, 0, 0], Math.PI, [1, 1, 1], () => {
         sofaBase.visible = false;
@@ -553,7 +554,7 @@ export function RoomDesigner3D({
         },
       );
       mountFurnGlb('curtains.glb', furnGlbRoot, [-roomW * 0.5 + 0.08, 0, 0], 0, [1, 1, roomD / 3.8]);
-    } else if (roomPreset === 'bedroom') {
+    } else if (!isSoftwareGl && roomPreset === 'bedroom') {
       credenza.visible = false;
       tvFrame.visible = false;
       tvScreen.visible = false;
@@ -572,7 +573,7 @@ export function RoomDesigner3D({
         lampShade.visible = false;
       });
       mountFurnGlb('curtains.glb', furnGlbRoot, [-roomW * 0.5 + 0.08, 0, 0], 0, [1, 1, roomD / 3.8]);
-    } else {
+    } else if (!isSoftwareGl) {
       // Studio / Desk listening room preset
       credenza.visible = false;
       tvFrame.visible = false;
@@ -616,20 +617,22 @@ export function RoomDesigner3D({
       outGroup.add(g);
     };
 
-    void loadClonedSpeakerGlb('sony-tower', isSoftwareGl ? 2 : 1, maxAniso).then((loaded) => {
-      if (!loaded || disposed) { loaded?.dispose(); return; }
-      glbDisposers.push(loaded.dispose);
-      sonyGroup.remove(sonyPh);
-      sonyGroup.add(loaded.group);
-      makeGhostClone(loaded.group, ghostSonyModel);
-    });
-    void loadClonedSpeakerGlb('bose-compact', isSoftwareGl ? 2 : 1, maxAniso).then((loaded) => {
-      if (!loaded || disposed) { loaded?.dispose(); return; }
-      glbDisposers.push(loaded.dispose);
-      boseGroup.remove(bosePh);
-      boseGroup.add(loaded.group);
-      makeGhostClone(loaded.group, ghostBoseModel);
-    });
+    if (!isSoftwareGl) {
+      void loadClonedSpeakerGlb('sony-tower', 1, maxAniso).then((loaded) => {
+        if (!loaded || disposed) { loaded?.dispose(); return; }
+        glbDisposers.push(loaded.dispose);
+        sonyGroup.remove(sonyPh);
+        sonyGroup.add(loaded.group);
+        makeGhostClone(loaded.group, ghostSonyModel);
+      });
+      void loadClonedSpeakerGlb('bose-compact', 1, maxAniso).then((loaded) => {
+        if (!loaded || disposed) { loaded?.dispose(); return; }
+        glbDisposers.push(loaded.dispose);
+        boseGroup.remove(bosePh);
+        boseGroup.add(loaded.group);
+        makeGhostClone(loaded.group, ghostBoseModel);
+      });
+    }
 
     // Shared 3D Displacement Vector Overlay: Dashed glowing amber footprint + arrow!
     const ghostGroup = new THREE.Group();
@@ -861,7 +864,23 @@ export function RoomDesigner3D({
       }
 
       if (isSoftwareGl) {
-        frameId = window.setTimeout(tick, 120);
+        const gl = renderer.getContext() as WebGL2RenderingContext;
+        const sync = gl.fenceSync ? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) : null;
+        gl.flush();
+        if (!sync) {
+          frameId = window.setTimeout(tick, 220);
+        } else {
+          const poll = () => {
+            if (disposed) { gl.deleteSync(sync); return; }
+            if (gl.getSyncParameter(sync, gl.SYNC_STATUS) === gl.UNSIGNALED) {
+              frameId = window.setTimeout(poll, 16);
+            } else {
+              gl.deleteSync(sync);
+              frameId = window.setTimeout(tick, 220);
+            }
+          };
+          frameId = window.setTimeout(poll, 16);
+        }
       } else {
         frameId = requestAnimationFrame(tick);
       }

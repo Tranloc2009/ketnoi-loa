@@ -398,8 +398,9 @@ export function AudioStage3D({
     slats.computeBoundingSphere();
     scene.add(slats);
 
-    // Load Real Blender Architectural Showroom GLB (syncbeat-studio.glb: honed dark stone floor,
-    // matte graphite acoustic wall & warm walnut vertical wood slats matching studio_main_1920x1080.png!)
+    // Load Real Blender Architectural Showroom GLB on real GPUs (syncbeat-studio.glb: honed dark stone floor,
+    // matte graphite acoustic wall & warm walnut vertical wood slats matching studio_main_1920x1080.png!).
+    // On software CPU WebGL (SwiftShader), keep the lightweight procedural room so AudioWorklet never starves!
     let studioGlbRoot: THREE.Group | null = null;
     let studioGlbDispose: (() => void) | null = null;
     if (!isSoftwareGl) {
@@ -407,30 +408,30 @@ export function AudioStage3D({
       void preloadStudioAndSpeakers(resolveTargetLod(propsRef.current.graphicsQuality)).then(() => {
         if (!disposed) setAssetProgress(1);
       });
+      void loadClonedSceneGlb(STUDIO_GLB_URL, {
+        normalizeBottomCenter: false,
+        maxAnisotropy: maxAniso,
+        receiveShadow: true,
+        castShadow: false,
+      }).then((loadedStudio) => {
+        if (!loadedStudio) return;
+        if (disposed) {
+          loadedStudio.dispose();
+          return;
+        }
+        studioGlbDispose = loadedStudio.dispose;
+        studioGlbRoot = loadedStudio.group;
+        studioGlbRoot.scale.setScalar(STAGE_METERS_SCALE);
+        studioGlbRoot.position.set(0, 0, 0);
+        studioGlbRoot.visible = propsRef.current.stageTheme === 'luxury-studio';
+        scene.add(studioGlbRoot);
+        if (studioGlbRoot.visible) {
+          floor.visible = false;
+          backWall.visible = false;
+          slats.visible = false;
+        }
+      });
     }
-    void loadClonedSceneGlb(STUDIO_GLB_URL, {
-      normalizeBottomCenter: false,
-      maxAnisotropy: maxAniso,
-      receiveShadow: true,
-      castShadow: false,
-    }).then((loadedStudio) => {
-      if (!loadedStudio) return;
-      if (disposed) {
-        loadedStudio.dispose();
-        return;
-      }
-      studioGlbDispose = loadedStudio.dispose;
-      studioGlbRoot = loadedStudio.group;
-      studioGlbRoot.scale.setScalar(STAGE_METERS_SCALE);
-      studioGlbRoot.position.set(0, 0, 0);
-      studioGlbRoot.visible = propsRef.current.stageTheme === 'luxury-studio';
-      scene.add(studioGlbRoot);
-      if (studioGlbRoot.visible) {
-        floor.visible = false;
-        backWall.visible = false;
-        slats.visible = false;
-      }
-    });
 
     // Empty-stage subtle guide ring (only shown when 0 speakers)
     const emptyGuideMat = new THREE.MeshStandardMaterial({
@@ -571,6 +572,7 @@ export function AudioStage3D({
             (ratio) => {
               if (!disposed) setAssetProgress((prev) => (prev >= 1 ? 1 : Math.max(prev, ratio)));
             },
+            isSoftwareGl,
           );
           const pos = getHeroPositionForSpeaker(sp, i, speakerList.length);
           rig.root.position.set(pos.x, 0, pos.z);
