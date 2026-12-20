@@ -15,7 +15,11 @@ public sealed record DiagnosticsSnapshotDto(
     int AttachedBranchCount,
     bool NoOutputWarning,
     SourceStatusDto Source,
-    SpeakerBranchDiagnostics[] Branches
+    SpeakerBranchDiagnostics[] Branches,
+    long V3Revision = 0,
+    bool BassFallbackActive = false,
+    int ActiveRoomEqBands = 0,
+    long MasterLimiterHitCount = 0
 );
 
 /// <summary>
@@ -25,9 +29,17 @@ public sealed record DiagnosticsSnapshotDto(
 /// </summary>
 public sealed class PlaybackCoordinator : IDisposable
 {
-    public const string EngineVersion = "2.3.0";
+    public const string EngineVersion = "3.0.0";
     private readonly object _outputGate = new();
+    private readonly object _snapshotGate = new();
+    private CalibrationSnapshot? _calibrationSnapshot;
+    private long _probeDeadlineTicks;
     private readonly Dictionary<string, SpeakerBranchSettings> _desiredOutputs = new(StringComparer.OrdinalIgnoreCase);
+
+    private sealed record CalibrationSnapshot(
+        Dictionary<string, SpeakerBranchSettings> Outputs,
+        DspV3SnapshotDto V3Dsp
+    );
     private readonly Timer _recoveryTimer;
     private readonly object _webPcmGate = new();
     private Guid _webPcmSession;
@@ -74,6 +86,15 @@ public sealed class PlaybackCoordinator : IDisposable
                     if (_fanOut.TryGetBranch(settings.EndpointId, out var branch) && branch != null)
                         branch.MarkError(ex.Message);
                 }
+            }
+            _fanOut.ReconcileBassRoles();
+            // Engine-side watchdog: stop runaway probe even if React UI crashed or closed.
+            long deadline = Interlocked.Read(ref _probeDeadlineTicks);
+            if (deadline > 0 && DateTime.UtcNow.Ticks > deadline && _activeSourceKind == "test-tone")
+            {
+                Interlocked.Exchange(ref _probeDeadlineTicks, 0);
+                _testSource.Stop();
+                _fanOut.Timeline.MarkSilent();
             }
         }
         finally { Monitor.Exit(_outputGate); }
@@ -159,6 +180,7 @@ public sealed class PlaybackCoordinator : IDisposable
             _desiredOutputs[endpointId] = settings;
             if (_fanOut.TryGetBranch(endpointId, out var branch) && branch != null)
                 branch.UpdateSettings(settings);
+            _fanOut.ReconcileBassRoles();
             return true;
         }
     }
@@ -200,11 +222,68 @@ public sealed class PlaybackCoordinator : IDisposable
 
     public void StopAllSources()
     {
+        Interlocked.Exchange(ref _probeDeadlineTicks, 0);
         lock (_webPcmGate) { _webPcmSession = Guid.Empty; }
         _loopback.Stop();
         _flacSource.Stop();
         _testSource.Stop();
         _fanOut.Timeline.MarkSilent();
+    }
+
+    public DspV3SnapshotDto CaptureCalibrationSnapshot()
+    {
+        var v3 = _fanOut.CaptureV3Snapshot();
+        lock (_outputGate)
+        {
+            lock (_snapshotGate)
+            {
+                _calibrationSnapshot = new CalibrationSnapshot(
+                    new Dictionary<string, SpeakerBranchSettings>(_desiredOutputs, StringComparer.OrdinalIgnoreCase),
+                    v3
+                );
+            }
+        }
+        return v3;
+    }
+
+    public bool RestoreCalibrationSnapshot()
+    {
+        CalibrationSnapshot? snap;
+        lock (_snapshotGate)
+        {
+            snap = _calibrationSnapshot;
+            _calibrationSnapshot = null;
+        }
+        if (snap == null) return false;
+        StopAllSources();
+        lock (_outputGate)
+        {
+            foreach (var kv in snap.Outputs)
+            {
+                _desiredOutputs[kv.Key] = kv.Value;
+                if (_fanOut.TryGetBranch(kv.Key, out var branch) && branch != null)
+                    branch.UpdateSettings(kv.Value);
+            }
+            _fanOut.ApplyV3Snapshot(snap.V3Dsp.Master, snap.V3Dsp.Speakers);
+        }
+        return true;
+    }
+
+    public DspV3SnapshotDto ApplyV3Dsp(MasterV3LayerDto master, Dictionary<string, SpeakerV3LayerDto>? speakers)
+    {
+        lock (_outputGate)
+        {
+            _fanOut.ApplyV3Snapshot(master, speakers);
+            return _fanOut.CaptureV3Snapshot();
+        }
+    }
+
+    public void ResetV3Dsp()
+    {
+        lock (_outputGate)
+        {
+            _fanOut.ResetV3Dsp();
+        }
     }
 
     public async Task<(bool Ok, string? Error)> SelectProcessLoopbackAsync(uint? requestedPid)
@@ -239,7 +318,18 @@ public sealed class PlaybackCoordinator : IDisposable
     {
         StopAllSources();
         _activeSourceKind = "test-tone";
-        _testSource.StartSine(freqHz, durationSec, endpointId: endpointId);
+        double clampedDur = Math.Clamp(durationSec, 0.5, 60.0);
+        Interlocked.Exchange(ref _probeDeadlineTicks, DateTime.UtcNow.AddSeconds(clampedDur + 4.0).Ticks);
+        _testSource.StartSine(freqHz, clampedDur, endpointId: endpointId);
+    }
+
+    public void StartProbe(ProbeSignalKind kind, double freqHz, double durationSec, string? endpointA, string? endpointB)
+    {
+        StopAllSources();
+        _activeSourceKind = "test-tone";
+        double clampedDur = kind == ProbeSignalKind.PhoneRoomV3 ? 17.8 : Math.Clamp(durationSec, 0.5, 60.0);
+        Interlocked.Exchange(ref _probeDeadlineTicks, DateTime.UtcNow.AddSeconds(clampedDur + 4.0).Ticks);
+        _testSource.StartProbe(kind, freqHz, clampedDur, 0.22f, endpointA, endpointB);
     }
 
     public void PauseActiveSource()
@@ -344,6 +434,8 @@ public sealed class PlaybackCoordinator : IDisposable
         int activeMasterBands = masterCfg.Bypass ? 0 : (masterCfg.Bands?.Count(b => b.Enabled) ?? 0);
         bool sourceRunning = source.State is "CAPTURING_WITH_SIGNAL" or "CAPTURING_SILENCE" or "FILE_PLAYING";
 
+        var roomCfg = _fanOut.RoomEq.CurrentConfig;
+        int activeRoomBands = roomCfg.Bypass ? 0 : (roomCfg.Bands?.Count(b => b.Enabled) ?? 0);
         return new DiagnosticsSnapshotDto(
             Engine: "syncbeat-native",
             Version: EngineVersion,
@@ -354,12 +446,16 @@ public sealed class PlaybackCoordinator : IDisposable
             MasterFrames: _fanOut.Timeline.TotalFrames,
             MasterRms: Math.Round(_fanOut.Timeline.LastRms, 4),
             MasterPeak: Math.Round(_fanOut.Timeline.LastPeak, 4),
-            MasterClipping: _fanOut.MasterEq.IsClipping,
+            MasterClipping: _fanOut.MasterEq.IsClipping || _fanOut.RoomEq.IsClipping,
             ActiveMasterEqBands: activeMasterBands,
             AttachedBranchCount: branches.Length,
             NoOutputWarning: sourceRunning && branches.Count(b => b.RendererReady) == 0,
             Source: source,
-            Branches: branches
+            Branches: branches,
+            V3Revision: _fanOut.ActiveV3Revision,
+            BassFallbackActive: _fanOut.BassFallbackActive,
+            ActiveRoomEqBands: activeRoomBands,
+            MasterLimiterHitCount: _fanOut.MasterEq.LimiterHitCount + _fanOut.RoomEq.LimiterHitCount
         );
     }
 

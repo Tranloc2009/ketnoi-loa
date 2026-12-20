@@ -740,9 +740,17 @@ public sealed class FlacFileSource : IDisposable
     public void Dispose() => Stop();
 }
 
+public enum ProbeSignalKind
+{
+    Sine,
+    EarClick,
+    PhoneDelay,
+    PhoneRoomV3
+}
+
 /// <summary>
-/// Deterministic PCM test-tone / log-chirp generator for Gate A & Gate E verification
-/// without relying on external media files.
+/// Deterministic PCM test-tone / ear-click / dual-chirp / syncbeat-plan-v3 generator
+/// without relying on external media files. Preserves legacy frequencyHz=0/1 aliases.
 /// </summary>
 public sealed class TestSignalSource : IDisposable
 {
@@ -760,14 +768,43 @@ public sealed class TestSignalSource : IDisposable
     public NativeSourceState State => _state;
     public string? Label => _label;
 
+    private static readonly double[] LevelFreqsHz = [440, 622, 880, 1175, 1568, 2093, 2400];
+    private static readonly int[] LevelOrder = [0, 1, 1, 0]; // A, B, B, A
+
     public void StartSine(double frequencyHz = 440.0, double durationSec = 5.0, float amplitude = 0.25f, string? endpointId = null)
+    {
+        var kind = frequencyHz == 1 && endpointId != null
+            ? ProbeSignalKind.PhoneDelay
+            : frequencyHz == 0
+                ? ProbeSignalKind.EarClick
+                : ProbeSignalKind.Sine;
+        StartProbe(kind, frequencyHz, durationSec, amplitude, endpointId, null);
+    }
+
+    public void StartProbe(
+        ProbeSignalKind kind,
+        double frequencyHz = 440.0,
+        double durationSec = 5.0,
+        float amplitude = 0.22f,
+        string? endpointA = null,
+        string? endpointB = null)
     {
         Stop();
         _fanOut.ResetForNewSource();
         _cts = new CancellationTokenSource();
         var token = _cts.Token;
-        bool phone = frequencyHz == 1 && endpointId != null;
-        _label = phone ? "Phone calibration" : frequencyHz == 0 ? "Ear calibration" : $"Sine {frequencyHz:F0} Hz (48 kHz PCM)";
+
+        bool phone = kind is ProbeSignalKind.PhoneDelay or ProbeSignalKind.PhoneRoomV3;
+        if (kind == ProbeSignalKind.PhoneRoomV3)
+            durationSec = 17.8; // Exact syncbeat-plan-v3 length (48 kHz integer-exact)
+
+        _label = kind switch
+        {
+            ProbeSignalKind.PhoneRoomV3 => "Room calibration v3 (syncbeat-plan-v3)",
+            ProbeSignalKind.PhoneDelay => "Phone delay chirp",
+            ProbeSignalKind.EarClick => "Ear calibration",
+            _ => $"Sine {frequencyHz:F0} Hz (48 kHz PCM)"
+        };
         _state = NativeSourceState.FILE_PLAYING;
 
         _task = Task.Factory.StartNew(() =>
@@ -775,10 +812,12 @@ public sealed class TestSignalSource : IDisposable
             const int sr = MasterTimeline.MasterSampleRate;
             const int blockFrames = 960; // 20 ms
             var buf = new float[blockFrames * 2];
-            long totalFrames = (long)(sr * Math.Clamp(durationSec, 0.5, 60.0));
+            long totalFrames = (long)Math.Round(sr * Math.Clamp(durationSec, 0.5, 60.0));
             long sent = 0;
             double phase = 0.0;
             double phaseInc = 2.0 * Math.PI * Math.Clamp(frequencyHz, 20.0, 20000.0) / sr;
+            double levelNorm = 0.18 / Math.Sqrt(LevelFreqsHz.Length);
+            double sweepK = Math.Log(12000.0 / 45.0);
             var sw = Stopwatch.StartNew();
 
             while (!token.IsCancellationRequested && sent < totalFrames)
@@ -786,29 +825,101 @@ public sealed class TestSignalSource : IDisposable
                 int frames = (int)Math.Min(blockFrames, totalFrames - sent);
                 for (int i = 0; i < frames; i++)
                 {
-                    float s = (float)(Math.Sin(phase) * amplitude);
-                    // Zero Hz selects quiet, short clicks on the shared timeline.
-                    if (frequencyHz == 0)
+                    long idx = sent + i;
+                    float outL = 0f, outR = 0f;
+
+                    if (kind == ProbeSignalKind.PhoneRoomV3)
                     {
-                        long n = (sent + i) % 38400;
-                        s = n < 1440 ? (float)(0.18 * Math.Sin(2 * Math.PI * 960 * n / sr)
-                            * Math.Exp(-n / 260.0) * Math.Min(1, n / 24.0)) : 0;
+                        double tSec = idx / (double)sr;
+                        // 0.0-1.2 s: pre-silence floor
+                        // 1.2-1.6 s: Start Marker (1000->3800 Hz, 0.12 s, Speaker A ONLY)
+                        if (tSec >= 1.2 && tSec < 1.32)
+                        {
+                            outL = LinearChirp(tSec - 1.2, 0.12, 1000.0, 3800.0, 0.20f);
+                        }
+                        // 1.6-7.6 s: 5 x 1.2 s timing pairs (A up @ +0, B down @ +0.6 s)
+                        else if (tSec >= 1.6 && tSec < 7.6)
+                        {
+                            double inPeriod = (tSec - 1.6) % 1.2;
+                            if (inPeriod < 0.04)
+                                outL = LinearChirp(inPeriod, 0.04, 800.0, 3000.0, 0.18f);
+                            else if (inPeriod >= 0.6 && inPeriod < 0.64)
+                                outR = LinearChirp(inPeriod - 0.6, 0.04, 3000.0, 800.0, 0.18f);
+                        }
+                        // 7.6-10.8 s: A-B-B-A reference bursts (4 x 0.8 s slot: 0.55 s burst + 0.25 s gap)
+                        else if (tSec >= 7.6 && tSec < 10.8)
+                        {
+                            double rel = tSec - 7.6;
+                            int slot = Math.Clamp((int)(rel / 0.8), 0, 3);
+                            double inSlot = rel - slot * 0.8;
+                            if (inSlot < 0.55)
+                            {
+                                double fade = Math.Min(1.0, Math.Min(inSlot / 0.03, (0.55 - inSlot) / 0.03));
+                                double sum = 0.0;
+                                for (int f = 0; f < LevelFreqsHz.Length; f++)
+                                    sum += Math.Sin(2.0 * Math.PI * LevelFreqsHz[f] * inSlot + f * 0.73);
+                                float v = (float)(sum * levelNorm * fade);
+                                if (LevelOrder[slot] == 0) outL = v;
+                                else outR = v;
+                            }
+                        }
+                        // 10.8-13.0 s: Sweep A (45 Hz -> 12 kHz, 1.8 s)
+                        else if (tSec >= 10.8 && tSec < 12.6)
+                        {
+                            outL = ExpSweep(tSec - 10.8, 1.8, 45.0, sweepK, 0.16f);
+                        }
+                        // 13.0-15.2 s: Sweep B (45 Hz -> 12 kHz, 1.8 s)
+                        else if (tSec >= 13.0 && tSec < 14.8)
+                        {
+                            outR = ExpSweep(tSec - 13.0, 1.8, 45.0, sweepK, 0.16f);
+                        }
+                        // 15.2-17.4 s: Sweep A+B Sum (-3 dB each)
+                        else if (tSec >= 15.2 && tSec < 17.0)
+                        {
+                            float v = ExpSweep(tSec - 15.2, 1.8, 45.0, sweepK, (float)(0.16 * 0.70710678));
+                            outL = v;
+                            outR = v;
+                        }
+                        // 17.4-17.8 s: End Marker (+16.200 s from Start Marker, Speaker A ONLY)
+                        else if (tSec >= 17.4 && tSec < 17.52)
+                        {
+                            outL = LinearChirp(tSec - 17.4, 0.12, 1000.0, 3800.0, 0.20f);
+                        }
                     }
-                    if (phone)
+                    else if (kind == ProbeSignalKind.PhoneDelay)
                     {
-                        // Up chirp on first endpoint, down chirp 600 ms later on second.
-                        long n = (sent + i) % 57600;
+                        long n = idx % 57600;
                         bool up = n < 28800;
                         double t = (n % 28800) / (double)sr;
-                        float y = t < .04 ? (float)(.16 * Math.Pow(Math.Sin(Math.PI*t/.04),2)
-                            * Math.Sin(2*Math.PI*((up ? 800 : 3000)*t + (up ? 27500 : -27500)*t*t))) : 0f;
-                        buf[2*i] = up ? y : 0;
-                        buf[2*i+1] = up ? 0 : y;
+                        float y = t < 0.04 ? LinearChirp(t, 0.04, up ? 800.0 : 3000.0, up ? 3000.0 : 800.0, 0.16f) : 0f;
+                        outL = up ? y : 0f;
+                        outR = up ? 0f : y;
                     }
-                    else { buf[2*i] = s; buf[2*i+1] = s; }
-                    phase += phaseInc;
+                    else if (kind == ProbeSignalKind.EarClick)
+                    {
+                        long n = idx % 38400;
+                        float s = n < 1440 ? (float)(0.18 * Math.Sin(2 * Math.PI * 960 * n / sr)
+                            * Math.Exp(-n / 260.0) * Math.Min(1, n / 24.0)) : 0f;
+                        outL = s;
+                        outR = s;
+                    }
+                    else
+                    {
+                        float s = (float)(Math.Sin(phase) * amplitude);
+                        // Gentle 15 ms fade-in / fade-out avoids clicks
+                        double fadeIn = Math.Min(1.0, idx / (sr * 0.015));
+                        double fadeOut = Math.Min(1.0, (totalFrames - 1 - idx) / (sr * 0.015));
+                        s = (float)(s * fadeIn * fadeOut);
+                        outL = s;
+                        outR = s;
+                        phase += phaseInc;
+                    }
+
+                    buf[2 * i] = outL;
+                    buf[2 * i + 1] = outR;
                 }
-                _fanOut.PushMasterPcm(buf.AsSpan(0, frames * 2), sr, endpointId, phone);
+
+                _fanOut.PushMasterPcm(buf.AsSpan(0, frames * 2), sr, endpointA, phone, endpointB);
                 sent += frames;
 
                 double targetMs = sent * 1000.0 / sr;
@@ -818,6 +929,22 @@ public sealed class TestSignalSource : IDisposable
             _state = NativeSourceState.FILE_STOPPED;
             _fanOut.Timeline.MarkSilent();
         }, token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+    }
+
+    private static float LinearChirp(double t, double dur, double f0, double f1, float amp)
+    {
+        if (t < 0 || t >= dur) return 0f;
+        double w = Math.Sin(Math.PI * t / dur);
+        double k = (f1 - f0) / (2.0 * dur);
+        return (float)(amp * w * w * Math.Sin(2.0 * Math.PI * (f0 * t + k * t * t)));
+    }
+
+    private static float ExpSweep(double t, double dur, double f0, double k, float amp)
+    {
+        if (t < 0 || t >= dur) return 0f;
+        double fade = Math.Min(1.0, Math.Min(t / 0.02, (dur - t) / 0.02));
+        double phase = 2.0 * Math.PI * f0 * dur * (Math.Exp(k * t / dur) - 1.0) / k;
+        return (float)(amp * fade * Math.Sin(phase));
     }
 
     public void Stop()

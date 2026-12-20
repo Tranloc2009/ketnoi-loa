@@ -198,6 +198,12 @@ public static class Program
                 return;
             }
 
+            if (path == "/api/dsp/v3" && method == "GET")
+            {
+                await WriteJsonAsync(res, 200, coordinator.FanOut.CaptureV3Snapshot(), ct);
+                return;
+            }
+
             if (path == "/api/pcm" && method == "GET" && req.IsWebSocketRequest)
             {
                 if (origin == null || !AllowedOrigins.Contains(origin))
@@ -236,7 +242,41 @@ public static class Program
                 return;
             }
 
-            await WriteJsonAsync(res, 404, new { error = "Endpoint not found", code = "NOT_FOUND" }, ct);
+            if (path == "/api/calibration/snapshot")
+        {
+            var snap = coordinator.CaptureCalibrationSnapshot();
+            await WriteJsonAsync(res, 200, new { ok = true, snapshot = snap }, ct);
+            return;
+        }
+
+        if (path == "/api/calibration/restore")
+        {
+            bool restored = coordinator.RestoreCalibrationSnapshot();
+            await WriteJsonAsync(res, 200, new { ok = restored }, ct);
+            return;
+        }
+
+        if (path == "/api/dsp/v3")
+        {
+            var req = JsonSerializer.Deserialize<ApplyV3DspRequest>(body, JsonOptions);
+            if (req == null)
+            {
+                await WriteJsonAsync(res, 400, new { error = "Invalid DSP v3 payload", code = "INVALID_INPUT" }, ct);
+                return;
+            }
+            var snapshot = coordinator.ApplyV3Dsp(req.Master ?? new MasterV3LayerDto(), req.Speakers);
+            await WriteJsonAsync(res, 200, new { ok = true, snapshot }, ct);
+            return;
+        }
+
+        if (path == "/api/dsp/v3/reset")
+        {
+            coordinator.ResetV3Dsp();
+            await WriteJsonAsync(res, 200, new { ok = true, snapshot = coordinator.FanOut.CaptureV3Snapshot() }, ct);
+            return;
+        }
+
+        await WriteJsonAsync(res, 404, new { error = "Endpoint not found", code = "NOT_FOUND" }, ct);
         }
         catch (JsonException)
         {
@@ -400,12 +440,33 @@ public static class Program
                 }
                 case "test-tone":
                 {
-                    if (req.EndpointId != null && (!coordinator.FanOut.TryGetBranch(req.EndpointId, out var testBranch) || testBranch == null || !testBranch.Sink.IsRunning))
+                    string? epA = req.EndpointA ?? req.EndpointId;
+                    string? epB = req.EndpointB;
+                    if (epA != null && (!coordinator.FanOut.TryGetBranch(epA, out var testBranch) || testBranch == null || !testBranch.Sink.IsRunning))
                     {
-                        await WriteJsonAsync(res, 422, new { ok = false, error = "Loa chưa mở được WASAPI." }, ct);
+                        await WriteJsonAsync(res, 422, new { ok = false, error = "Loa A chưa mở được WASAPI." }, ct);
                         return;
                     }
-                    coordinator.StartTestTone(req.FrequencyHz ?? 440.0, req.DurationSec ?? 5.0, req.EndpointId);
+                    if (epB != null && (!coordinator.FanOut.TryGetBranch(epB, out var testBranchB) || testBranchB == null || !testBranchB.Sink.IsRunning))
+                    {
+                        await WriteJsonAsync(res, 422, new { ok = false, error = "Loa B chưa mở được WASAPI." }, ct);
+                        return;
+                    }
+                    if (!string.IsNullOrWhiteSpace(req.SignalKind))
+                    {
+                        var kind = req.SignalKind.ToLowerInvariant() switch
+                        {
+                            "phone-room-v3" => ProbeSignalKind.PhoneRoomV3,
+                            "phone-delay" => ProbeSignalKind.PhoneDelay,
+                            "ear-click" => ProbeSignalKind.EarClick,
+                            _ => ProbeSignalKind.Sine
+                        };
+                        coordinator.StartProbe(kind, req.FrequencyHz ?? 440.0, req.DurationSec ?? 5.0, epA, epB);
+                    }
+                    else
+                    {
+                        coordinator.StartTestTone(req.FrequencyHz ?? 440.0, req.DurationSec ?? 5.0, epA);
+                    }
                     await WriteJsonAsync(res, 200, new { ok = true, source = coordinator.GetSourceStatus() }, ct);
                     return;
                 }
@@ -497,6 +558,40 @@ public static class Program
                 sampleRateHz = branchSr,
                 bandCount = dto.Bands?.Length ?? 0
             }, ct);
+            return;
+        }
+
+        if (path == "/api/calibration/snapshot")
+        {
+            var snap = coordinator.CaptureCalibrationSnapshot();
+            await WriteJsonAsync(res, 200, new { ok = true, snapshot = snap }, ct);
+            return;
+        }
+
+        if (path == "/api/calibration/restore")
+        {
+            bool restored = coordinator.RestoreCalibrationSnapshot();
+            await WriteJsonAsync(res, 200, new { ok = restored }, ct);
+            return;
+        }
+
+        if (path == "/api/dsp/v3")
+        {
+            var req = JsonSerializer.Deserialize<ApplyV3DspRequest>(body, JsonOptions);
+            if (req == null)
+            {
+                await WriteJsonAsync(res, 400, new { error = "Invalid DSP v3 payload", code = "INVALID_INPUT" }, ct);
+                return;
+            }
+            var snapshot = coordinator.ApplyV3Dsp(req.Master ?? new MasterV3LayerDto(), req.Speakers);
+            await WriteJsonAsync(res, 200, new { ok = true, snapshot }, ct);
+            return;
+        }
+
+        if (path == "/api/dsp/v3/reset")
+        {
+            coordinator.ResetV3Dsp();
+            await WriteJsonAsync(res, 200, new { ok = true, snapshot = coordinator.FanOut.CaptureV3Snapshot() }, ct);
             return;
         }
 
@@ -597,7 +692,8 @@ public static class Program
 
     private sealed record EndpointIdRequest(string EndpointId);
     private sealed record MasterVolumeRequest(float Volume, bool Muted);
-    private sealed record SelectSourceRequest(string Kind, uint? ProcessId, string? FilePath, double? FrequencyHz, double? DurationSec, string? EndpointId);
+    private sealed record SelectSourceRequest(string Kind, uint? ProcessId, string? FilePath, double? FrequencyHz, double? DurationSec, string? EndpointId, string? SignalKind = null, string? EndpointA = null, string? EndpointB = null);
+    private sealed record ApplyV3DspRequest(MasterV3LayerDto? Master, Dictionary<string, SpeakerV3LayerDto>? Speakers);
     private sealed record SeekRequest(double PositionSec);
     private sealed record ManualSyncRequest(string EndpointId, double ManualDelayMs, double? CompensationDelayMs);
 }

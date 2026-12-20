@@ -161,6 +161,12 @@ class WebAudioEqChain {
 
     if (this.cleanupTimer !== null && typeof window !== 'undefined') {
       window.clearTimeout(this.cleanupTimer);
+      this.cleanupTimer = null;
+      // Flush immediately so rapid consecutive EQ edits never leak retiring biquad nodes.
+      const staleSlotNodes = nextSlot === 'A' ? this.slotANodes : this.slotBNodes;
+      for (const n of staleSlotNodes) {
+        try { n.disconnect(); } catch { /* ignore */ }
+      }
     }
     if (typeof window !== 'undefined') {
       this.cleanupTimer = window.setTimeout(() => {
@@ -398,7 +404,9 @@ export class SyncBeatWebAudioEngine {
     try {
       const ctx = this.ensureContext();
       if (ctx.sampleRate !== 48000 || !ctx.audioWorklet || !this.busInput) {
-        throw new Error('Thiết bị không hỗ trợ kênh PCM 48 kHz.');
+        throw new Error(
+          `AudioContext đang ở ${ctx.sampleRate} Hz (cần 48000 Hz cho kênh PCM native). Kiểm tra thiết bị mặc định của Windows hoặc dùng Web Fallback.`
+        );
       }
       await ctx.resume();
       await ctx.audioWorklet.addModule('/syncbeat-pcm-worklet.js');
@@ -410,8 +418,8 @@ export class SyncBeatWebAudioEngine {
       });
       tap.port.onmessage = (event: MessageEvent<ArrayBuffer>) => {
         if (socket.readyState !== WebSocket.OPEN) return;
-        if (socket.bufferedAmount > 65536) {
-          socket.close(); // Do not accumulate seconds of delayed audio.
+        if (socket.bufferedAmount > 131072) {
+          socket.close(); // Cap queue at ~340 ms so transient CPU spikes recover cleanly without runaway latency.
           return;
         }
         socket.send(event.data);
@@ -1039,7 +1047,7 @@ export class SyncBeatWebAudioEngine {
   public async decodeAudioBlob(blob: Blob): Promise<AudioBuffer> {
     const ctx = this.ensureContext();
     const arrayBuffer = await blob.arrayBuffer();
-    return await ctx.decodeAudioData(arrayBuffer.slice(0));
+    return await ctx.decodeAudioData(arrayBuffer);
   }
 
   public loadDecodedBuffer(buffer: AudioBuffer): void {

@@ -269,6 +269,99 @@ public class AudioEngineTests
         }
         Assert.True(maxStep < 0.08f, $"Expected smooth slew without click/pop, got maxStep={maxStep}");
     }
+
+    [Fact]
+    public void V3_ProbeLargeBlockAndCaseInsensitiveEndpoint_NeverOverflows()
+    {
+        using var engine = new AudioFanOutEngine();
+        using var sony = new InMemoryAudioSink("WIN-SONY", 48000);
+        using var bose = new InMemoryAudioSink("WIN-BOSE", 44100);
+        engine.AttachBranch(new SpeakerBranchSettings("WIN-SONY", "Sony", Volume: 1.0f), sony);
+        engine.AttachBranch(new SpeakerBranchSettings("WIN-BOSE", "Bose", Volume: 1.0f), bose);
+
+        // 1024 stereo frames (2048 floats) > legacy 1920-float _probe array
+        var block = new float[2048];
+        for (int i = 0; i < block.Length; i += 2) { block[i] = 0.25f; block[i + 1] = -0.15f; }
+        engine.PushMasterPcm(block, 48000, "win-sony", phone: true, partnerEndpointId: "win-bose");
+
+        sony.PullFrames(1024);
+        bose.PullFrames(940);
+        Assert.Contains(sony.CapturedSamples, s => s > 0.05f);
+        Assert.Contains(bose.CapturedSamples, s => s < -0.05f);
+    }
+
+    [Fact]
+    public void V3_BassAllocationAndHotUnplugFallback_CutsPartnerAndRestoresOnOwnerDrop()
+    {
+        using var engine = new AudioFanOutEngine();
+        engine.SetMasterVolume(1.0f, false);
+        using var sony = new InMemoryAudioSink("sony", 48000);
+        using var bose = new InMemoryAudioSink("bose", 44100);
+        engine.AttachBranch(new SpeakerBranchSettings("sony", "Sony", Volume: 1.0f), sony);
+        var boseBranch = engine.AttachBranch(new SpeakerBranchSettings("bose", "Bose", Volume: 1.0f), bose);
+
+        engine.ApplyV3Snapshot(
+            new MasterV3LayerDto(null, true, new BassAllocationDto("sony-bass", "sony", 120.0, -6.0, "lowshelf", false, false), 1),
+            new Dictionary<string, SpeakerV3LayerDto>
+            {
+                ["sony"] = new SpeakerV3LayerDto(TrimDb: -3.0),
+                ["bose"] = new SpeakerV3LayerDto(TrimDb: 0.0)
+            },
+            snapImmediate: true);
+
+        // Push 60 Hz bass sine and measure Bose RMS with bass cut active
+        var sine60 = new float[4800 * 2];
+        for (int i = 0; i < 4800; i++)
+        {
+            float v = (float)(0.25 * Math.Sin(2.0 * Math.PI * 60.0 * i / 48000.0));
+            sine60[i * 2] = v;
+            sine60[i * 2 + 1] = v;
+        }
+        engine.PushMasterPcm(sine60, 48000);
+        bose.PullFrames(4400);
+        Assert.Equal("owner", engine.Branches.First(b => b.EndpointId == "sony").V3Dsp.BassRole);
+        Assert.Equal("cut", boseBranch.V3Dsp.BassRole);
+        Assert.Equal(-3.0, engine.Branches.First(b => b.EndpointId == "sony").V3Dsp.AppliedTrimDb);
+        double cutRms = Math.Sqrt(bose.CapturedSamples.Skip(2000).Select(x => (double)x * x).Average());
+
+        // Detach Sony (simulate Bluetooth power-off): Bose MUST automatically fall back to full-range on next render block!
+        engine.DetachBranch("sony");
+        bose.PullFrames(64);
+        Assert.True(engine.BassFallbackActive);
+        Assert.Equal("fallback", boseBranch.V3Dsp.BassRole);
+
+        // Pull fresh 60 Hz audio after fallback (snap so test reads steady state immediately)
+        using var bose2 = new InMemoryAudioSink("bose2", 44100);
+        engine.AttachBranch(new SpeakerBranchSettings("bose2", "Bose2", Volume: 1.0f), bose2);
+        engine.ReconcileBassRoles(snapImmediate: true);
+        engine.PushMasterPcm(sine60, 48000);
+        bose2.PullFrames(4400);
+        double fullRms = Math.Sqrt(bose2.CapturedSamples.Skip(2000).Select(x => (double)x * x).Average());
+        Assert.True(fullRms > cutRms * 1.4, $"Expected full-range bass ({fullRms:F4}) > cut bass ({cutRms:F4})");
+    }
+
+    [Fact]
+    public void V3_RevisionedSnapshotRollbackAndLimiterTelemetry()
+    {
+        using var coordinator = new PlaybackCoordinator();
+        var initial = coordinator.CaptureCalibrationSnapshot();
+        var roomBands = Enumerable.Range(0, 6).Select(i => new EqBandDto($"r{i}", "bell", 60 + i * 30, -3.0, 2.0, true)).ToArray();
+        var applied = coordinator.ApplyV3Dsp(
+            new MasterV3LayerDto(new ParametricEqDto(roomBands, 0, false, "room-v3"), false, new BassAllocationDto("full-range"), 7),
+            new Dictionary<string, SpeakerV3LayerDto>());
+        Assert.Equal(7, applied.Revision);
+        Assert.Equal(4, coordinator.GetDiagnostics().ActiveRoomEqBands); // Capped strictly to 4 bands
+
+        // Limiter hit counter increments when signal exceeds soft-limit knee (0.86)
+        var eq = new ParametricEqProcessor(48000);
+        var hot = Enumerable.Repeat(1.2f, 200).ToArray();
+        eq.ProcessInterleavedStereo(hot);
+        Assert.True(eq.LimiterHitCount > 0);
+        Assert.True(eq.SamplePeakDbfs > 0.0);
+
+        Assert.True(coordinator.RestoreCalibrationSnapshot());
+        Assert.Equal(initial.Revision, coordinator.GetDiagnostics().V3Revision);
+    }
 }
 
 

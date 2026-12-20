@@ -39,7 +39,13 @@ public sealed record SpeakerBranchDiagnostics(
     double PeakLevel,
     bool IsClipping,
     int ActiveEqBands,
-    string? LastError
+    string? LastError,
+    double SamplePeakDbfs = -120.0,
+    long LimiterHitCount = 0,
+    double TrimDb = 0.0,
+    string BassRole = "full-range",
+    bool BassFallbackActive = false,
+    int ActiveAutoEqBands = 0
 );
 
 /// <summary>
@@ -139,8 +145,10 @@ public sealed class SpeakerBranchProcessor : IDisposable
     private long _starvedSamples;
     private int _resetRequested;
     private readonly ParametricEqProcessor _speakerEq;
+    private readonly BranchV3DspProcessor _v3Dsp;
     private readonly SmoothDelayLine _delayLine;
     private readonly IAudioOutputSink _sink;
+    private long _outputLimiterHits;
 
     // Pre-allocated scratch buffer used exclusively by the audio render thread
     private float[] _pullScratch = new float[8192];
@@ -169,6 +177,7 @@ public sealed class SpeakerBranchProcessor : IDisposable
         // 2.0 seconds ring buffer at Master 48 kHz so even heavy jitter never drops frames
         _ring = new SpscRingBuffer(MasterTimeline.MasterSampleRate * 2, 2);
         _speakerEq = new ParametricEqProcessor(SampleRate);
+        _v3Dsp = new BranchV3DspProcessor(SampleRate);
         _delayLine = new SmoothDelayLine(SampleRate);
 
         UpdateSettings(settings);
@@ -180,8 +189,10 @@ public sealed class SpeakerBranchProcessor : IDisposable
     public int Channels { get; }
     public IAudioOutputSink Sink => _sink;
     public ParametricEqProcessor Eq => _speakerEq;
+    public BranchV3DspProcessor V3Dsp => _v3Dsp;
     public SpscRingBuffer RingBuffer => _ring;
     public SpeakerBranchState State => _state;
+    public string ChannelRole => _channelRole;
 
     public void Start()
     {
@@ -374,39 +385,30 @@ public sealed class SpeakerBranchProcessor : IDisposable
             }
         }
 
-        // 1. Channel role routing (Left / Right / Stereo)
-        string role = _channelRole;
-        if (role == "left")
-        {
-            for (int i = 0; i + 1 < destinationInterleavedStereo.Length; i += 2)
-            {
-                float l = destinationInterleavedStereo[i];
-                destinationInterleavedStereo[i + 1] = l;
-            }
-        }
-        else if (role == "right")
-        {
-            for (int i = 0; i + 1 < destinationInterleavedStereo.Length; i += 2)
-            {
-                float r = destinationInterleavedStereo[i + 1];
-                destinationInterleavedStereo[i] = r;
-            }
-        }
+        // 1. Channel role routing (Left / Right / Stereo) + optional headroom-safe mono bass fold
+        _v3Dsp.ApplyChannelRoleWithOptionalBassFold(destinationInterleavedStereo, _channelRole);
 
-        // 2. Per-speaker 24-band Parametric EQ (at this speaker's exact sample rate!)
+        // 2. Per-speaker manual 24-band Parametric EQ (at this speaker's exact sample rate!)
         _speakerEq.ProcessInterleavedStereo(destinationInterleavedStereo);
 
-        // 3. Smooth per-speaker delay line (0..1000 ms, click-free slewing)
+        // 3. Per-speaker v3 DSP layers (Relative Trim dB -> Bass Cut Shelf/HPF -> Auto EQ <= 6 bands)
+        _v3Dsp.ProcessInPlace(destinationInterleavedStereo);
+
+        // 4. Smooth per-speaker delay line (0..1000 ms, click-free slewing)
         _delayLine.ProcessInPlace(destinationInterleavedStereo);
 
-        // 4. Smooth volume + mute + real peak/signal detection + -0.5 dBFS soft limiter
+        // 5. Smooth volume + mute + real peak/signal detection + -0.5 dBFS soft limiter
         float targetGain = _muted ? 0f : Volatile.Read(ref _targetVolume);
         double peak = 0.0;
+        long hits = 0;
         for (int i = 0; i + 1 < destinationInterleavedStereo.Length; i += 2)
         {
             _currentVolume += (targetGain - _currentVolume) * 0.008f;
-            double l = ParametricEqProcessor.SoftLimit(destinationInterleavedStereo[i] * _currentVolume);
-            double r = ParametricEqProcessor.SoftLimit(destinationInterleavedStereo[i + 1] * _currentVolume);
+            double preL = destinationInterleavedStereo[i] * _currentVolume;
+            double preR = destinationInterleavedStereo[i + 1] * _currentVolume;
+            if (Math.Abs(preL) > 0.86 || Math.Abs(preR) > 0.86) hits++;
+            double l = ParametricEqProcessor.SoftLimit(preL);
+            double r = ParametricEqProcessor.SoftLimit(preR);
             destinationInterleavedStereo[i] = (float)l;
             destinationInterleavedStereo[i + 1] = (float)r;
 
@@ -415,6 +417,7 @@ public sealed class SpeakerBranchProcessor : IDisposable
             if (absL > peak) peak = absL;
             if (absR > peak) peak = absR;
         }
+        if (hits > 0) Interlocked.Add(ref _outputLimiterHits, hits);
 
         Volatile.Write(ref _lastPeak, peak);
         bool signalNow = peak > 0.003;
@@ -434,6 +437,8 @@ public sealed class SpeakerBranchProcessor : IDisposable
     {
         var cfg = _speakerEq.CurrentConfig;
         int activeBands = cfg.Bypass ? 0 : (cfg.Bands?.Count(b => b.Enabled) ?? 0);
+        double peak = Volatile.Read(ref _lastPeak);
+        double peakDbfs = peak > 1e-6 ? Math.Round(20.0 * Math.Log10(peak), 1) : -120.0;
         return new SpeakerBranchDiagnostics(
             EndpointId: EndpointId,
             FriendlyName: FriendlyName,
@@ -448,10 +453,16 @@ public sealed class SpeakerBranchProcessor : IDisposable
             BufferFillMs: Math.Round(_ring.FillMs(MasterTimeline.MasterSampleRate), 1),
             AppliedDelayMs: Math.Round(_delayLine.TargetDelayMs, 1),
             DriftPpm: Math.Round(Volatile.Read(ref _driftPpm), 1),
-            PeakLevel: Math.Round(Volatile.Read(ref _lastPeak), 4),
+            PeakLevel: Math.Round(peak, 4),
             IsClipping: _speakerEq.IsClipping,
             ActiveEqBands: activeBands,
-            LastError: _runtimeError ?? _sink.LastError
+            LastError: _runtimeError ?? _sink.LastError,
+            SamplePeakDbfs: peakDbfs,
+            LimiterHitCount: Interlocked.Read(ref _outputLimiterHits) + _speakerEq.LimiterHitCount + _v3Dsp.LimiterHitCount,
+            TrimDb: Math.Round(_v3Dsp.AppliedTrimDb, 2),
+            BassRole: _v3Dsp.BassRole,
+            BassFallbackActive: _v3Dsp.BassFallbackActive,
+            ActiveAutoEqBands: _v3Dsp.ActiveAutoEqBands
         );
     }
 
@@ -474,17 +485,89 @@ public sealed class AudioFanOutEngine : IDisposable
 {
     private readonly ConcurrentDictionary<string, SpeakerBranchProcessor> _branches = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, ParametricEqDto> _savedSpeakerEqs = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, SpeakerV3LayerDto> _savedSpeakerV3 = new(StringComparer.OrdinalIgnoreCase);
     private readonly StereoResampler _inputResampler = new();
-    private readonly float[] _probe = new float[1920];
+    private float[] _probe = new float[8192];
     private float[] _masterScratch = new float[16384];
     private float _masterVolume = 0.85f;
     private float _currentMasterVolume = 0.85f;
     private volatile bool _masterMuted;
+    private MasterV3LayerDto _masterV3 = new();
+    private long _v3Revision;
 
     public MasterTimeline Timeline { get; } = new();
     public ParametricEqProcessor MasterEq { get; } = new(MasterTimeline.MasterSampleRate);
+    public ParametricEqProcessor RoomEq { get; } = new(MasterTimeline.MasterSampleRate);
+    public long ActiveV3Revision => Interlocked.Read(ref _v3Revision);
+    public bool BassFallbackActive => _branches.Values.Any(b => b.V3Dsp.BassFallbackActive);
 
     public IReadOnlyCollection<SpeakerBranchProcessor> Branches => _branches.Values.ToArray();
+
+    public void ApplyV3Snapshot(MasterV3LayerDto master, IReadOnlyDictionary<string, SpeakerV3LayerDto>? speakers, bool snapImmediate = false)
+    {
+        long nextRev = master.Revision > 0 ? master.Revision : Interlocked.Increment(ref _v3Revision);
+        Interlocked.Exchange(ref _v3Revision, nextRev);
+        var updatedMaster = master with { Revision = nextRev };
+        Volatile.Write(ref _masterV3, updatedMaster);
+
+        var roomDto = updatedMaster.RoomEq ?? new ParametricEqDto([], 0, true, "flat");
+        var cappedRoom = roomDto with {
+            Bands = (roomDto.Bands ?? []).Take(4).ToArray(),
+            Bypass = updatedMaster.RoomEqBypass || roomDto.Bypass
+        };
+        RoomEq.UpdateConfig(cappedRoom, MasterTimeline.MasterSampleRate, snapImmediate);
+
+        if (speakers != null)
+        {
+            foreach (var kv in speakers)
+            {
+                _savedSpeakerV3[kv.Key] = kv.Value;
+                if (_branches.TryGetValue(kv.Key, out var br))
+                    br.V3Dsp.UpdateSpeakerLayers(kv.Value, snapImmediate);
+            }
+        }
+        ReconcileBassRoles(snapImmediate);
+    }
+
+    public void ResetV3Dsp(bool snapImmediate = false)
+    {
+        _savedSpeakerV3.Clear();
+        ApplyV3Snapshot(new MasterV3LayerDto(null, true, new BassAllocationDto("full-range"), 0), new Dictionary<string, SpeakerV3LayerDto>(), snapImmediate);
+        foreach (var br in _branches.Values)
+            br.V3Dsp.UpdateSpeakerLayers(new SpeakerV3LayerDto(), snapImmediate);
+    }
+
+    public DspV3SnapshotDto CaptureV3Snapshot()
+    {
+        return new DspV3SnapshotDto(
+            Revision: ActiveV3Revision,
+            Master: Volatile.Read(ref _masterV3),
+            Speakers: new Dictionary<string, SpeakerV3LayerDto>(_savedSpeakerV3, StringComparer.OrdinalIgnoreCase),
+            BassFallbackActive: BassFallbackActive
+        );
+    }
+
+    /// <summary>
+    /// Ensures bass allocation stays safe during hot-unplug/reconnect: if the designated
+    /// bass owner goes offline, all remaining speakers smoothly fall back to full-range.
+    /// </summary>
+    public void ReconcileBassRoles(bool snapImmediate = false)
+    {
+        var plan = Volatile.Read(ref _masterV3).BassPlan;
+        bool ownerOnline = false;
+        if (plan != null && !string.IsNullOrWhiteSpace(plan.BassOwnerEndpointId) &&
+            _branches.TryGetValue(plan.BassOwnerEndpointId, out var owner))
+        {
+            ownerOnline = owner.Sink.IsRunning &&
+                          owner.State != SpeakerBranchState.DISCONNECTED &&
+                          owner.State != SpeakerBranchState.ERROR;
+        }
+        bool channelSplit = _branches.Values.Any(b => b.ChannelRole == "left" || b.ChannelRole == "right");
+        foreach (var branch in _branches.Values)
+        {
+            branch.V3Dsp.UpdateBassRole(branch.EndpointId, plan, ownerOnline, channelSplit, snapImmediate);
+        }
+    }
 
     public void SetMasterVolume(float volume, bool muted)
     {
@@ -525,8 +608,13 @@ public sealed class AudioFanOutEngine : IDisposable
         {
             branch.UpdateEq(savedEq);
         }
+        if (_savedSpeakerV3.TryGetValue(settings.EndpointId, out var savedV3))
+        {
+            branch.V3Dsp.UpdateSpeakerLayers(savedV3);
+        }
         _branches[settings.EndpointId] = branch;
         branch.Start();
+        ReconcileBassRoles();
         return branch;
     }
 
@@ -535,6 +623,7 @@ public sealed class AudioFanOutEngine : IDisposable
         if (_branches.TryRemove(endpointId, out var existing))
         {
             existing.Dispose();
+            ReconcileBassRoles();
             return true;
         }
         return false;
@@ -558,7 +647,7 @@ public sealed class AudioFanOutEngine : IDisposable
     /// Converts to 48 kHz stereo float32 once, applies Master EQ + Master Gain, and fans out
     /// identical samples to every independent speaker ring buffer.
     /// </summary>
-    public void PushMasterPcm(ReadOnlySpan<float> interleavedStereo, int sourceSampleRate, string? onlyEndpointId = null, bool phone = false)
+    public void PushMasterPcm(ReadOnlySpan<float> interleavedStereo, int sourceSampleRate, string? onlyEndpointId = null, bool phone = false, string? partnerEndpointId = null)
     {
         if (interleavedStereo.Length < 2) return;
 
@@ -588,8 +677,12 @@ public sealed class AudioFanOutEngine : IDisposable
             working = _masterScratch.AsSpan(0, produced);
         }
 
-        // Apply Master 24-band Parametric EQ (includes true -0.5 dBFS soft limiter)
-        MasterEq.ProcessInterleavedStereo(working);
+        // Skip music EQ / Room EQ during phone acoustic probe so calibration measures the clean baseline.
+        if (!phone)
+        {
+            MasterEq.ProcessInterleavedStereo(working);
+            RoomEq.ProcessInterleavedStereo(working);
+        }
 
         // Apply smooth Master Volume / Mute
         float targetVol = _masterMuted ? 0f : Volatile.Read(ref _masterVolume);
@@ -603,19 +696,36 @@ public sealed class AudioFanOutEngine : IDisposable
         // Advance monotonic Master Timeline and measure real RMS/Peak
         Timeline.Advance(working);
 
+        // Ensure probe scratch buffer can hold arbitrary block lengths safely (fixes v2.3 1920-float overflow bug).
+        if (phone && _probe.Length < working.Length)
+        {
+            _probe = new float[working.Length];
+        }
+
         // Fan-out identical PCM block to every speaker branch independently
         foreach (var branch in _branches.Values)
         {
             if (phone)
             {
-                if (_branches.Count != 2 || onlyEndpointId == null || !_branches.ContainsKey(onlyEndpointId)) continue;
-                int side = branch.EndpointId == onlyEndpointId ? 0 : 1;
-                for (int i=0; i<working.Length; i+=2)
-                    _probe[i]=_probe[i+1]=working[i+side];
+                if (_branches.Count != 2 || string.IsNullOrWhiteSpace(onlyEndpointId) || !_branches.ContainsKey(onlyEndpointId)) continue;
+                bool isA = string.Equals(branch.EndpointId, onlyEndpointId, StringComparison.OrdinalIgnoreCase);
+                bool isB = !string.IsNullOrWhiteSpace(partnerEndpointId)
+                    ? string.Equals(branch.EndpointId, partnerEndpointId, StringComparison.OrdinalIgnoreCase)
+                    : !isA;
+                if (!isA && !isB) continue;
+                int side = isA ? 0 : 1;
+                for (int i = 0; i + 1 < working.Length; i += 2)
+                {
+                    float v = working[i + side];
+                    _probe[i] = v;
+                    _probe[i + 1] = v;
+                }
                 branch.EnqueueMasterPcm(_probe.AsSpan(0, working.Length));
             }
             else if (onlyEndpointId == null || string.Equals(branch.EndpointId, onlyEndpointId, StringComparison.OrdinalIgnoreCase))
+            {
                 branch.EnqueueMasterPcm(working);
+            }
         }
     }
 

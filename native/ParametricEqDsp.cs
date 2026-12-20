@@ -319,11 +319,28 @@ public sealed class ParametricEqProcessor
 
     private PendingUpdate? _pendingUpdate;
     private volatile bool _isClipping;
+    private long _limiterHitCount;
+    private double _lastSamplePeakLinear;
     private ParametricEqDto _currentConfig = new([], 0, false, "flat");
 
     private sealed record PendingUpdate(ParametricEqDto Dto, int SampleRate, bool SnapImmediate);
 
     public bool IsClipping => _isClipping;
+    public long LimiterHitCount => Interlocked.Read(ref _limiterHitCount);
+    public double SamplePeakDbfs
+    {
+        get
+        {
+            double peak = Volatile.Read(ref _lastSamplePeakLinear);
+            return peak > 1e-6 ? Math.Round(20.0 * Math.Log10(peak), 1) : -120.0;
+        }
+    }
+    public void ResetTelemetry()
+    {
+        Interlocked.Exchange(ref _limiterHitCount, 0);
+        Volatile.Write(ref _lastSamplePeakLinear, 0.0);
+        _isClipping = false;
+    }
     public int SampleRate => Volatile.Read(ref _sampleRate);
     public ParametricEqDto CurrentConfig => Volatile.Read(ref _currentConfig);
 
@@ -422,6 +439,8 @@ public sealed class ParametricEqProcessor
         }
 
         bool clipped = false;
+        long hits = 0;
+        double peak = 0.0;
         for (int i = 0; i + 1 < interleavedSamples.Length; i += 2)
         {
             _currentPreampGain += (_targetPreampGain - _currentPreampGain) * 0.005;
@@ -441,7 +460,12 @@ public sealed class ParametricEqProcessor
             double outL = dryL * (1.0 - _currentWet) + wetL * _currentWet;
             double outR = dryR * (1.0 - _currentWet) + wetR * _currentWet;
 
-            if (Math.Abs(outL) >= LimiterCeilingLinear || Math.Abs(outR) >= LimiterCeilingLinear)
+            double absL = Math.Abs(outL);
+            double absR = Math.Abs(outR);
+            if (absL > peak) peak = absL;
+            if (absR > peak) peak = absR;
+            if (absL > LimiterKneeLinear || absR > LimiterKneeLinear) hits++;
+            if (absL >= LimiterCeilingLinear || absR >= LimiterCeilingLinear)
             {
                 clipped = true;
             }
@@ -449,6 +473,8 @@ public sealed class ParametricEqProcessor
             interleavedSamples[i] = (float)SoftLimit(outL);
             interleavedSamples[i + 1] = (float)SoftLimit(outR);
         }
+        if (hits > 0) Interlocked.Add(ref _limiterHitCount, hits);
+        Volatile.Write(ref _lastSamplePeakLinear, peak);
         _isClipping = clipped;
     }
 
