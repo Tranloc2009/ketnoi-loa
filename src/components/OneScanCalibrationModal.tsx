@@ -165,6 +165,7 @@ export function OneScanCalibrationModal({
 
   // Live HTTPS/WSS Relay state
   const [relaySession, setRelaySession] = useState<RelaySessionInfo | null>(null);
+  const [relayLatencyMs, setRelayLatencyMs] = useState<number | null>(null);
   const [phoneConnected, setPhoneConnected] = useState(false);
   const [micLevel, setMicLevel] = useState({ rms: 0, peak: 0 });
   const [countdownSec, setCountdownSec] = useState(3);
@@ -591,6 +592,7 @@ export function OneScanCalibrationModal({
             try {
               const session = await createRelaySession(configuredUrl, nameA, nameB);
               if (abortedRef.current) return;
+              setRelayLatencyMs(typeof health.latencyMs === 'number' ? health.latencyMs : null);
               setRelaySession(session);
               setTransportMode('live-https');
               setPhase('PAIRING');
@@ -1081,7 +1083,9 @@ export function OneScanCalibrationModal({
                 <div className="flex flex-col items-center text-center space-y-4">
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-[#34D399]/14 text-[#34D399] border border-[#34D399]/30">
                     <Mic className="w-3.5 h-3.5" />
-                    {phoneConnected ? 'iPhone đã ghép — chờ chạm Bắt đầu' : 'Mic trực tiếp qua HTTPS · Quét một lần'}
+                    {phoneConnected
+                      ? 'iPhone đã ghép — chờ chạm Bắt đầu'
+                      : `HTTPS Relay đã kết nối${relayLatencyMs !== null ? ` · ${relayLatencyMs} ms` : ''} · Quét một lần`}
                   </span>
 
                   {/* Crisp White QR with generous Quiet Zone */}

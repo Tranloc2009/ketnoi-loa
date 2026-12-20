@@ -515,6 +515,8 @@ async def main():
 
       relay_enabled['url']=''
       lan_ctx=await b.new_context(viewport=dict(width=1280,height=720))
+      # Simulate offline / unreachable public HTTPS Relay so Priority #4 (LAN HTTP fallback) is exercised cleanly
+      await lan_ctx.route('https://syncbeat-relay.**', lambda r: r.abort())
       pc=await lan_ctx.new_page()
       await pc.add_init_script('localStorage.syncbeat_3d_state_v1='+json.dumps(json.dumps(dict(speakers=sp)))+';')
       await pc.goto(f'http://127.0.0.1:{UI_PORT}/{nav_qs}')

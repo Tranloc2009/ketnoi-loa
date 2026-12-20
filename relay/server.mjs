@@ -519,9 +519,11 @@ export function createRelayServer(options = {}) {
       },
       () => {
         clearTimeout(authTimer);
-        if (!session) return;
-        if (role === 'pc' && session.pc === ws) session.pc = null;
-        if (role === 'phone' && session.phone === ws) session.phone = null;
+        if (!session || !authed || !role) return;
+        let cleared = false;
+        if (role === 'pc' && session.pc === ws) { session.pc = null; cleared = true; }
+        if (role === 'phone' && session.phone === ws) { session.phone = null; cleared = true; }
+        if (!cleared) return;
         const peer = role === 'pc' ? session.phone : session.pc;
         if (peer && !peer.closed) {
           peer.sendJson({ type: 'peer_status', sessionId: session.sessionId, peer: role, connected: false });

@@ -1572,6 +1572,19 @@ export default function App() {
     setRoomCalOpen(true);
   };
 
+  const autoCalTriggeredRef = useRef(false);
+  useEffect(() => {
+    if (autoCalTriggeredRef.current) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('calibrate') !== '1') return;
+    if (!nativeStatus.connected || pair.length !== 2) return;
+    if (speakers.some((sp) => !sp.isDemo && sp.sourceNamespace !== 'win')) return;
+    autoCalTriggeredRef.current = true;
+    setPresetPopoverOpen(false);
+    setRoomCalView('calibrate');
+    setRoomCalOpen(true);
+  }, [nativeStatus.connected, pair.length, speakers]);
+
   const handleQuickPresetChangeFromPill = useCallback(
     async (curve: TargetCurveId) => {
       if (!roomProfile || pair.length !== 2 || !roomProfile.reports.length) return;

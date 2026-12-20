@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "node server.mjs",
     "test": "node --test test/relay.test.mjs",
+    "prepare-assets": "node scripts/prepare-assets.mjs",
+    "predeploy": "npm run prepare-assets",
     "deploy": "wrangler deploy"
   }
 }

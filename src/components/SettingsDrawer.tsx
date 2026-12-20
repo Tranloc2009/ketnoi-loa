@@ -27,9 +27,13 @@ import {
 } from '../audio/nativeBridge';
 import {
   checkRelayHealth,
-  getSavedRelayUrl,
+  DEFAULT_OFFICIAL_RELAY_URL,
+  normalizeRelayUrl,
+  resetRelayUrlToDefault,
+  resolveRelayConfig,
   saveRelayUrl,
   type RelayHealthResult,
+  type ResolvedRelayConfig,
 } from '../audio/v31RelayClient';
 
 import type { StagePerfMetrics } from '../stage/AudioStage3D';
@@ -113,16 +117,38 @@ export function SettingsDrawer({
   const [ckeyBusy, setCkeyBusy] = useState(false);
   const [ckeyMsg, setCkeyMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
-  // HTTPS Relay configuration state
-  const [relayInput, setRelayInput] = useState(() => getSavedRelayUrl());
+  // HTTPS Relay configuration & live health state
+  const [relayConfig, setRelayConfig] = useState<ResolvedRelayConfig>({
+    url: DEFAULT_OFFICIAL_RELAY_URL,
+    source: 'official-default',
+    customUrl: '',
+    envUrl: '',
+    defaultUrl: DEFAULT_OFFICIAL_RELAY_URL,
+  });
+  const [relayInput, setRelayInput] = useState(DEFAULT_OFFICIAL_RELAY_URL);
   const [relayBusy, setRelayBusy] = useState(false);
   const [relayHealth, setRelayHealth] = useState<RelayHealthResult | null>(null);
+
+  const probeActiveRelay = async (overrideUrl?: string) => {
+    setRelayBusy(true);
+    try {
+      const cfg = await resolveRelayConfig();
+      setRelayConfig(cfg);
+      const targetUrl = overrideUrl !== undefined ? overrideUrl : cfg.url;
+      setRelayInput(targetUrl);
+      const res = await checkRelayHealth(targetUrl);
+      setRelayHealth(res);
+    } finally {
+      setRelayBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (open) {
       setSection(initialTab);
-      setRelayInput(getSavedRelayUrl());
+      void probeActiveRelay();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialTab]);
 
   if (!open) return null;
@@ -203,17 +229,28 @@ export function SettingsDrawer({
   };
 
   const handleTestAndSaveRelay = async () => {
-    setRelayBusy(true);
-    const trimmed = relayInput.trim().replace(/\/+$/, '');
-    saveRelayUrl(trimmed);
+    const trimmed = relayInput.trim();
     if (!trimmed) {
-      setRelayHealth({ ok: false, https: false, error: 'Đã xóa địa chỉ Relay — dùng chế độ nhập bản thu LAN HTTP.' });
-      setRelayBusy(false);
+      resetRelayUrlToDefault();
+      await probeActiveRelay();
       return;
     }
-    const res = await checkRelayHealth(trimmed);
-    setRelayHealth(res);
-    setRelayBusy(false);
+    const clean = normalizeRelayUrl(trimmed);
+    if (!clean) {
+      setRelayHealth({
+        ok: false,
+        https: false,
+        error: 'Địa chỉ không hợp lệ. Chỉ chấp nhận URL https://… (hoặc loopback cục bộ khi phát triển).',
+      });
+      return;
+    }
+    saveRelayUrl(clean);
+    await probeActiveRelay(clean);
+  };
+
+  const handleRestoreDefaultRelay = async () => {
+    resetRelayUrlToDefault();
+    await probeActiveRelay();
   };
 
   const runLiveDspSelfCheck = () => {
@@ -542,28 +579,70 @@ export function SettingsDrawer({
               {/* HTTPS Relay Setup for Direct Safari Live Mic */}
               <div className="rounded-2xl bg-[#1A1E24] border border-white/10 p-4 space-y-3" data-testid="settings-relay-panel">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Globe className="w-4 h-4 text-[#FFB55C]" />
-                    <h3 className="text-sm font-semibold text-[#F5F2EB]">iPhone HTTPS Relay (Mic trực tiếp)</h3>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Globe className="w-4 h-4 text-[#FFB55C] shrink-0" />
+                    <h3 className="text-sm font-semibold text-[#F5F2EB] truncate">iPhone HTTPS Relay</h3>
                   </div>
-                  {relayHealth?.ok && (
-                    <span className="inline-flex items-center gap-1 text-[11px] text-[#34D399]">
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      Sẵn sàng
-                    </span>
-                  )}
+                  <span
+                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium border shrink-0 whitespace-nowrap ${
+                      relayHealth?.ok
+                        ? 'bg-[#34D399]/16 text-[#34D399] border-[#34D399]/30'
+                        : 'bg-[#FBBF24]/14 text-[#FDE68A] border-[#FBBF24]/30'
+                    }`}
+                  >
+                    {relayHealth?.ok ? (
+                      <>
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        HTTPS Relay đã kết nối
+                      </>
+                    ) : relayBusy ? (
+                      'Đang kiểm tra…'
+                    ) : (
+                      'Chưa kết nối'
+                    )}
+                  </span>
                 </div>
 
                 <p className="text-xs text-[#A9B0BE] leading-relaxed">
-                  Safari trên iPhone yêu cầu trang HTTPS có chứng chỉ hợp lệ để cấp quyền micro trực tiếp. Relay chỉ chuyển trạng thái và đặc trưng đo — <strong className="text-[#F5F2EB]">không bao giờ gửi âm thanh PCM hay khóa CKEY</strong>.
+                  Tích hợp sẵn máy chủ Cloudflare HTTPS giúp Safari trên iPhone cấp quyền micro trực tiếp chỉ với 1 lần quét QR. Relay chỉ chuyển trạng thái và đặc trưng đo — <strong className="text-[#F5F2EB]">không bao giờ gửi âm thanh PCM, giọng nói hay khóa CKEY</strong>.
                 </p>
+
+                {/* Real Server Status & Measured Latency */}
+                <div className="rounded-xl bg-[#101216] border border-white/8 px-3 py-2.5 text-[11px] space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#9EA6B5]">Trạng thái máy chủ</span>
+                    <span className={relayHealth?.ok ? 'text-[#34D399] font-medium' : 'text-[#FDE68A] font-medium'}>
+                      {relayHealth?.ok
+                        ? `Hoạt động (${relayHealth.service || 'syncbeat-relay'} v${relayHealth.version || '3.1.0'})`
+                        : relayBusy
+                          ? 'Đang đo kết nối…'
+                          : 'Không phản hồi · Tự dùng fallback LAN'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#9EA6B5]">Độ trễ kết nối</span>
+                    <span className="font-mono text-[#F5F2EB]">
+                      {typeof relayHealth?.latencyMs === 'number' ? `${relayHealth.latencyMs} ms` : '—'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#9EA6B5]">Nguồn cấu hình</span>
+                    <span className="text-[#D4D9E2]">
+                      {relayConfig.source === 'custom'
+                        ? 'URL tùy chỉnh'
+                        : relayConfig.source === 'env'
+                          ? 'Biến môi trường SYNCBEAT_RELAY_URL'
+                          : 'Cloudflare mặc định'}
+                    </span>
+                  </div>
+                </div>
 
                 <div className="flex items-center gap-2">
                   <input
                     type="url"
                     value={relayInput}
                     onChange={(e) => setRelayInput(e.target.value)}
-                    placeholder="https://syncbeat-relay.<tên>.workers.dev"
+                    placeholder={DEFAULT_OFFICIAL_RELAY_URL}
                     aria-label="Địa chỉ máy chủ HTTPS Relay"
                     className="flex-1 rounded-xl bg-[#101216] border border-white/12 px-3 py-2 text-xs text-[#F5F2EB] placeholder:text-[#6F7682]"
                   />
@@ -573,25 +652,35 @@ export function SettingsDrawer({
                     onClick={() => void handleTestAndSaveRelay()}
                     className="px-3.5 py-2 rounded-xl bg-[#FFB55C] hover:bg-[#FFC47A] text-[#101216] text-xs font-bold disabled:opacity-45 whitespace-nowrap"
                   >
-                    {relayBusy ? 'Đang thử…' : 'Kiểm tra & Lưu'}
+                    {relayBusy ? 'Đang thử…' : 'Lưu'}
                   </button>
                 </div>
 
-                {relayHealth && (
-                  <p className={`text-xs rounded-xl px-3 py-2 border ${
-                    relayHealth.ok
-                      ? 'bg-[#34D399]/10 border-[#34D399]/25 text-[#34D399]'
-                      : 'bg-[#FBBF24]/10 border-[#FBBF24]/25 text-[#FDE68A]'
-                  }`}>
-                    {relayHealth.ok
-                      ? `Kết nối thành công (${relayHealth.https ? 'HTTPS hợp lệ' : 'HTTP cục bộ'}) — chế độ Quét 1 lần mở micro đã sẵn sàng.`
-                      : relayHealth.error || 'Chưa kết nối được Relay — app sẽ dùng Chế độ nhập bản thu LAN HTTP.'}
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={relayBusy}
+                    onClick={() => void probeActiveRelay()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/8 hover:bg-white/14 text-xs text-[#F5F2EB] disabled:opacity-45"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 text-[#FFB55C] ${relayBusy ? 'animate-spin' : ''}`} />
+                    Kiểm tra lại
+                  </button>
+                  <button
+                    type="button"
+                    disabled={relayBusy}
+                    onClick={() => void handleRestoreDefaultRelay()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/6 hover:bg-white/12 text-xs text-[#C6CDD8] disabled:opacity-45"
+                  >
+                    Khôi phục URL mặc định
+                  </button>
+                </div>
+
+                {relayHealth && !relayHealth.ok && (
+                  <p className="text-xs rounded-xl px-3 py-2 border bg-[#FBBF24]/10 border-[#FBBF24]/25 text-[#FDE68A]">
+                    {relayHealth.error || 'Chưa kết nối được Relay — app sẽ tự dự phòng sang Chế độ nhập bản thu LAN HTTP.'}
                   </p>
                 )}
-
-                <p className="text-[11px] text-[#8D96A5] leading-relaxed">
-                  Khi chưa cấu hình địa chỉ HTTPS công khai (hoặc chưa chạy <code className="text-[#D4D9E2]">cd relay &amp;&amp; npm run deploy</code>), SYNCBEAT sẽ tự chuyển sang nhãn <strong className="text-[#D4D9E2]">Chế độ nhập bản thu</strong> qua Wi-Fi nội bộ.
-                </p>
               </div>
             </div>
           ) : section === 'general' ? (

@@ -18,3 +18,5 @@ assets/textures/
 assets/renders/
 __pycache__/
 *.pyc
+relay/public-phone/
+relay/.wrangler/

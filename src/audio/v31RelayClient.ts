@@ -2,11 +2,30 @@
  * SYNCBEAT 3D v3.1 — PC-side HTTPS/WSS Relay Client.
  * Connects outbound to a configured HTTPS+WSS relay so iPhone Safari gets a real
  * secure context for `getUserMedia` while Windows WASAPI stays strictly on 127.0.0.1.
+ *
+ * Relay URL priority:
+ *  1. Valid user-customized URL saved in localStorage
+ *  2. Environment variable SYNCBEAT_RELAY_URL (from Desktop /phone/config or Vite env)
+ *  3. Official deployed Cloudflare Workers HTTPS Relay URL
+ *  4. LAN HTTP fallback when offline / Relay unreachable
  */
 
 import type { RoomReportV3 } from './v3SignalPlan';
 
 export const RELAY_URL_STORAGE_KEY = 'syncbeat:relay:url:v1';
+
+// Official public Cloudflare Workers HTTPS Relay (contains zero secrets; relays only coordination + compact acoustic metrics).
+export const DEFAULT_OFFICIAL_RELAY_URL = 'https://syncbeat-relay.tranhuuloc9a42009.workers.dev';
+
+export type RelayUrlSource = 'custom' | 'env' | 'official-default';
+
+export interface ResolvedRelayConfig {
+  url: string;
+  source: RelayUrlSource;
+  customUrl: string;
+  envUrl: string;
+  defaultUrl: string;
+}
 
 export type CalibrationPhase =
   | 'IDLE'
@@ -29,54 +48,171 @@ export interface RelaySessionInfo {
   phoneUrl: string;
   wsUrl: string;
   expiresAtMs: number;
+  relayBaseUrl?: string;
 }
 
 export interface RelayHealthResult {
   ok: boolean;
   https: boolean;
   version?: string;
+  service?: string;
+  runtime?: string;
+  latencyMs?: number;
+  checkedAt?: number;
   error?: string;
 }
 
-export function getSavedRelayUrl(): string {
+/**
+ * Validates and normalizes a Relay base URL.
+ * Accepts valid https:// origins (and loopback http://127.0.0.1 / http://localhost for local dev & CI tests).
+ * Rejects embedded credentials, invalid protocols, or non-loopback plain HTTP.
+ */
+export function normalizeRelayUrl(raw: string | null | undefined): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
   try {
-    return (window.localStorage.getItem(RELAY_URL_STORAGE_KEY) || '').trim();
+    const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password) return '';
+    const isHttps = parsed.protocol === 'https:';
+    const isLoopbackHttp =
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
+    if (!isHttps && !isLoopbackHttp) return '';
+    const pathClean = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.origin}${pathClean === '/' ? '' : pathClean}`;
   } catch {
     return '';
   }
 }
 
-export function saveRelayUrl(url: string): void {
-  const clean = url.trim().replace(/\/+$/, '');
+export function getSavedRelayUrl(): string {
   try {
-    if (clean) window.localStorage.setItem(RELAY_URL_STORAGE_KEY, clean);
-    else window.localStorage.removeItem(RELAY_URL_STORAGE_KEY);
+    const raw = window.localStorage.getItem(RELAY_URL_STORAGE_KEY) || '';
+    return normalizeRelayUrl(raw);
+  } catch {
+    return '';
+  }
+}
+
+export function saveRelayUrl(url: string): string {
+  const clean = normalizeRelayUrl(url);
+  try {
+    if (clean && clean !== DEFAULT_OFFICIAL_RELAY_URL) {
+      window.localStorage.setItem(RELAY_URL_STORAGE_KEY, clean);
+    } else {
+      window.localStorage.removeItem(RELAY_URL_STORAGE_KEY);
+    }
+  } catch {}
+  return clean;
+}
+
+export function resetRelayUrlToDefault(): void {
+  try {
+    window.localStorage.removeItem(RELAY_URL_STORAGE_KEY);
   } catch {}
 }
 
-export async function resolveConfiguredRelayUrl(): Promise<string> {
-  const saved = getSavedRelayUrl();
-  if (saved) return saved;
+function getViteEnvRelayUrl(): string {
+  try {
+    const metaEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+    return normalizeRelayUrl(metaEnv?.VITE_SYNCBEAT_RELAY_URL);
+  } catch {
+    return '';
+  }
+}
+
+export async function resolveRelayConfig(): Promise<ResolvedRelayConfig> {
+  const customUrl = getSavedRelayUrl();
+  let envUrl = getViteEnvRelayUrl();
+
   try {
     const res = await fetch('/phone/config', { signal: AbortSignal.timeout(1500) });
     if (res.ok) {
       const data = (await res.json()) as { relayUrl?: string };
-      if (data.relayUrl && data.relayUrl.trim()) return data.relayUrl.trim().replace(/\/+$/, '');
+      const fromDesktop = normalizeRelayUrl(data.relayUrl);
+      if (fromDesktop) envUrl = fromDesktop;
     }
   } catch {}
-  return '';
+
+  if (customUrl) {
+    return {
+      url: customUrl,
+      source: 'custom',
+      customUrl,
+      envUrl,
+      defaultUrl: DEFAULT_OFFICIAL_RELAY_URL,
+    };
+  }
+  if (envUrl) {
+    return {
+      url: envUrl,
+      source: 'env',
+      customUrl: '',
+      envUrl,
+      defaultUrl: DEFAULT_OFFICIAL_RELAY_URL,
+    };
+  }
+  return {
+    url: DEFAULT_OFFICIAL_RELAY_URL,
+    source: 'official-default',
+    customUrl: '',
+    envUrl: '',
+    defaultUrl: DEFAULT_OFFICIAL_RELAY_URL,
+  };
+}
+
+export async function resolveConfiguredRelayUrl(): Promise<string> {
+  const cfg = await resolveRelayConfig();
+  return cfg.url;
 }
 
 export async function checkRelayHealth(relayBaseUrl: string): Promise<RelayHealthResult> {
-  const clean = relayBaseUrl.trim().replace(/\/+$/, '');
-  if (!clean) return { ok: false, https: false, error: 'Chưa cấu hình địa chỉ HTTPS Relay.' };
+  const clean = normalizeRelayUrl(relayBaseUrl);
+  if (!clean) {
+    return { ok: false, https: false, error: 'Địa chỉ HTTPS Relay không hợp lệ (cần https://…).' };
+  }
+  const started = performance.now();
   try {
-    const res = await fetch(`${clean}/health`, { signal: AbortSignal.timeout(4000) });
-    if (!res.ok) return { ok: false, https: clean.startsWith('https://'), error: `HTTP ${res.status}` };
-    const d = (await res.json()) as { ok?: boolean; https?: boolean; version?: string };
-    return { ok: Boolean(d.ok), https: Boolean(d.https || clean.startsWith('https://')), version: d.version };
+    const res = await fetch(`${clean}/health`, {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(4500),
+    });
+    const latencyMs = Math.max(1, Math.round(performance.now() - started));
+    if (!res.ok) {
+      return {
+        ok: false,
+        https: clean.startsWith('https://'),
+        latencyMs,
+        checkedAt: Date.now(),
+        error: `Máy chủ Relay phản hồi HTTP ${res.status}.`,
+      };
+    }
+    const d = (await res.json()) as {
+      ok?: boolean;
+      https?: boolean;
+      version?: string;
+      service?: string;
+      runtime?: string;
+    };
+    const serviceOk = !d.service || d.service.startsWith('syncbeat-relay');
+    const ok = Boolean(d.ok) && serviceOk;
+    return {
+      ok,
+      https: Boolean(d.https || clean.startsWith('https://')),
+      version: d.version,
+      service: d.service,
+      runtime: d.runtime,
+      latencyMs,
+      checkedAt: Date.now(),
+      error: ok ? undefined : 'Máy chủ không phải SYNCBEAT Relay hợp lệ.',
+    };
   } catch {
-    return { ok: false, https: clean.startsWith('https://'), error: 'Không kết nối được máy chủ Relay.' };
+    return {
+      ok: false,
+      https: clean.startsWith('https://'),
+      checkedAt: Date.now(),
+      error: 'Không kết nối được máy chủ HTTPS Relay (kiểm tra mạng Internet hoặc dùng fallback LAN).',
+    };
   }
 }
 
@@ -86,7 +222,8 @@ export async function createRelaySession(
   speakerB: string,
   ttlMs = 10 * 60 * 1000,
 ): Promise<RelaySessionInfo> {
-  const clean = relayBaseUrl.trim().replace(/\/+$/, '');
+  const clean = normalizeRelayUrl(relayBaseUrl);
+  if (!clean) throw new Error('Địa chỉ HTTPS Relay không hợp lệ.');
   const res = await fetch(`${clean}/api/sessions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -104,7 +241,30 @@ export async function createRelaySession(
     phoneUrl: d.phoneUrl,
     wsUrl: d.wsUrl,
     expiresAtMs: d.expiresAtMs,
+    relayBaseUrl: clean,
   };
+}
+
+export async function closeRelaySession(
+  relayBaseUrl: string | undefined,
+  sessionId: string,
+  pcSecret: string,
+): Promise<void> {
+  const clean = normalizeRelayUrl(relayBaseUrl);
+  if (!clean || !sessionId || !pcSecret) return;
+  try {
+    await fetch(`${clean}/api/sessions/${encodeURIComponent(sessionId)}/close`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-SyncBeat-Pc-Secret': pcSecret,
+      },
+      body: JSON.stringify({ pcSecret }),
+      signal: AbortSignal.timeout(2500),
+    });
+  } catch {
+    // Best-effort cleanup; Durable Object alarm will also auto-expire the session.
+  }
 }
 
 export interface RelayPcCallbacks {
@@ -221,5 +381,8 @@ export class RelayPcClient {
     if (this.reconnectTimer) window.clearTimeout(this.reconnectTimer);
     try { this.ws?.close(1000, 'done'); } catch {}
     this.ws = null;
+    if (sendCancel && this.session.relayBaseUrl) {
+      void closeRelaySession(this.session.relayBaseUrl, this.session.sessionId, this.session.pcSecret);
+    }
   }
 }

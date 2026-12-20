@@ -124,13 +124,20 @@ internal static class PhoneLink
         finally { Gate.Release(); }
     }
 
+    private const string OfficialDefaultRelayUrl = "https://syncbeat-relay.tranhuuloc9a42009.workers.dev";
+
     internal static void Map(WebApplication ui)
     {
         ui.MapGet("/phone/config", (HttpContext ctx) =>
         {
             if (ctx.Request.Host.Value != "127.0.0.1:3000") return Results.StatusCode(403);
-            string relayUrl = (Environment.GetEnvironmentVariable("SYNCBEAT_RELAY_URL") ?? "").Trim();
-            return Results.Json(new { relayUrl });
+            string envRelayUrl = (Environment.GetEnvironmentVariable("SYNCBEAT_RELAY_URL") ?? "").Trim();
+            return Results.Json(new
+            {
+                relayUrl = envRelayUrl,
+                defaultRelayUrl = OfficialDefaultRelayUrl,
+                source = string.IsNullOrEmpty(envRelayUrl) ? "official-default" : "env",
+            });
         });
 
         ui.MapPost("/phone/{action}", async (HttpContext ctx, string action) =>

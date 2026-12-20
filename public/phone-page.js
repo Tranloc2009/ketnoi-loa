@@ -105,6 +105,7 @@
     const wsUrl = `${wsProto}//${location.host}/ws?session=${sessionId}`;
 
     let ws = null;
+    let wsAuthed = false;
     let seq = 0;
     let currentRoundId = 0;
     let currentRevision = 0;
@@ -250,18 +251,17 @@
 
       if (!micReadySent) {
         micStableFrames++;
-        if (micStableFrames >= 4) {
+        if (micStableFrames >= 4 && wsAuthed && sendRelay('mic_ready', {
+          sampleRate: micInfo.sampleRate,
+          agc: micInfo.agc,
+          ns: micInfo.ns,
+          aec: micInfo.aec,
+          bluetoothHint: micInfo.bluetoothHint,
+        })) {
           micReadySent = true;
           stateEl.textContent = 'Micro đã sẵn sàng';
           stepPill.textContent = 'Đang chờ PC…';
           setInfo('Đặt iPhone xuống ngang tai và giữ yên. Hệ thống sẽ tự đo 2 lượt.', 'ok');
-          sendRelay('mic_ready', {
-            sampleRate: micInfo.sampleRate,
-            agc: micInfo.agc,
-            ns: micInfo.ns,
-            aec: micInfo.aec,
-            bluetoothHint: micInfo.bluetoothHint,
-          });
         }
       }
 
@@ -413,6 +413,7 @@
 
     function handleRelayMessage(msg) {
       if (msg.type === 'auth_ok') {
+        wsAuthed = true;
         renderSpeakers(msg.speakerA, msg.speakerB);
         stepPill.textContent = msg.peerConnected ? 'Đã ghép PC' : 'Chờ PC';
         if (msg.peerConnected) stepPill.classList.add('ok');
@@ -556,6 +557,7 @@
         try { handleRelayMessage(JSON.parse(String(ev.data))); } catch {}
       };
       ws.onclose = (ev) => {
+        wsAuthed = false;
         clearInterval(pingTimer);
         if (stopped || ev.code === 4003 || ev.code === 4004 || ev.code === 4009) {
           stopMicrophoneTracks();
