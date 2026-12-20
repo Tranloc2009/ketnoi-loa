@@ -201,11 +201,14 @@ export function RoomDesigner3D({
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x131417);
 
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
-    scene.environment = envTarget.texture;
-    scene.environmentIntensity = 0.58;
-    pmrem.dispose();
+    let envTarget: THREE.WebGLRenderTarget | null = null;
+    if (!isSoftwareGl) {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
+      scene.environment = envTarget.texture;
+      scene.environmentIntensity = 0.58;
+      pmrem.dispose();
+    }
 
     const camera = new THREE.PerspectiveCamera(34, w / h, 0.1, 40);
     camera.position.set(0.0, 3.35, 5.15);
@@ -716,7 +719,7 @@ export function RoomDesigner3D({
       hardwoodTex.dispose();
       rugTex.dispose();
       tvTex.dispose();
-      envTarget.dispose();
+      envTarget?.dispose();
       renderer.dispose();
     };
     // Re-init cleanly if room real dimensions change

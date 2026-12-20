@@ -287,10 +287,14 @@ async def main():
         await p.wait_for_timeout(250)
       assert max(packets, default=0) > 0.01 and outputs['Bose Flex SE']['manualDelayMs'] == 100
       await p.get_by_text('Dừng', exact=True).first.click()
-      await p.wait_for_timeout(400)
+      await p.wait_for_timeout(450)
+      prev_pkt_len = len(packets)
       await p.get_by_text('Phát', exact=True).first.click()
-      await p.wait_for_timeout(700)
-      assert len(ws_count) == 1 and max(packets[-20:]) > 0.01
+      for _ in range(25):
+        if len(packets) > prev_pkt_len + 4 and max(packets[-15:], default=0) > 0.01:
+          break
+        await p.wait_for_timeout(150)
+      assert len(ws_count) == 1 and max(packets[-20:], default=0) > 0.01, (len(ws_count), len(packets), prev_pkt_len)
       print('PASS FLAC pause/resume, single WebSocket', flush=True)
 
       # 3. Synthetic YouTube shared tab (no fake seek bar!)
@@ -302,9 +306,13 @@ async def main():
           window.mockTab = [c, osc, d]; return d.stream;
         }
       }""")
+      prev_tab_len = len(packets)
       await p.get_by_text('Chia sẻ tab', exact=True).first.click()
-      await p.wait_for_timeout(1200)
-      assert len(ws_count) == 1 and max(packets[-20:]) > 0.1
+      for _ in range(25):
+        if len(packets) > prev_tab_len + 4 and max(packets[-15:], default=0) > 0.1:
+          break
+        await p.wait_for_timeout(150)
+      assert len(ws_count) == 1 and max(packets[-20:], default=0) > 0.1, (len(ws_count), len(packets), prev_tab_len)
       print('PASS YouTube tab capture after FLAC, single WebSocket', flush=True)
 
       # 4. V3.1 One-Scan Hands-Free Calibration via REAL Relay + Simulated Live Mic!

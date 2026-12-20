@@ -208,12 +208,15 @@ export function AudioStage3D({
     const fog = new THREE.FogExp2(initialTheme.fogHex, 0.032);
     scene.fog = fog;
 
-    // Neutral studio PMREM environment for clean matte plastic vs brushed metal separation
-    const pmremGenerator = new THREE.PMREMGenerator(renderer);
-    const envTarget = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
-    scene.environment = envTarget.texture;
-    scene.environmentIntensity = 0.46;
-    pmremGenerator.dispose();
+    // Neutral studio PMREM environment on real GPUs (skipped on software WebGL so audio thread stays 100% responsive!)
+    let envTarget: THREE.WebGLRenderTarget | null = null;
+    if (!isSoftwareGl) {
+      const pmremGenerator = new THREE.PMREMGenerator(renderer);
+      envTarget = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
+      scene.environment = envTarget.texture;
+      scene.environmentIntensity = 0.46;
+      pmremGenerator.dispose();
+    }
 
     // Low-distortion telephoto studio lens (30° FOV matching refs/01-stage.png!)
     const camera = new THREE.PerspectiveCamera(30, stageW / stageH, 0.1, 60);
@@ -266,24 +269,25 @@ export function AudioStage3D({
     scene.add(rimLight);
 
     // 3. Soft hemisphere ambient fill preserving dark matte detail without crushing blacks
-    const hemiLight = new THREE.HemisphereLight(0x9fb0c8, 0x261c14, 0.78);
+    const hemiLight = new THREE.HemisphereLight(0x9fb0c8, 0x261c14, isSoftwareGl ? 1.25 : 0.78);
     scene.add(hemiLight);
 
-    // 4. Warm architectural uplights grazing left & right vertical wood slats (tucked cleanly so zero floor glare blobs!)
-    const leftWoodGlow = new THREE.PointLight(0xff8f2b, 1.35, 3.8, 2.0);
+    // 4. Extra warm architectural uplights & spot wash on real GPUs only (keeps software WebGL lightweight for audio!)
+    const leftWoodGlow = new THREE.PointLight(0xff8f2b, isSoftwareGl ? 0 : 1.35, 3.8, 2.0);
     leftWoodGlow.position.set(-2.65, 0.65, -1.72);
-    scene.add(leftWoodGlow);
+    if (!isSoftwareGl) scene.add(leftWoodGlow);
 
-    const rightWoodGlow = new THREE.PointLight(0xff8f2b, 1.35, 3.8, 2.0);
+    const rightWoodGlow = new THREE.PointLight(0xff8f2b, isSoftwareGl ? 0 : 1.35, 3.8, 2.0);
     rightWoodGlow.position.set(2.65, 0.65, -1.72);
-    scene.add(rightWoodGlow);
+    if (!isSoftwareGl) scene.add(rightWoodGlow);
 
-    // Subtle soft key glow pool from top-left ceiling beam (matching refs/01-stage.png top-left light wash)
     const ceilingWash = new THREE.SpotLight(0xffe1be, 3.6, 14, Math.PI * 0.34, 0.78, 1.5);
     ceilingWash.position.set(-2.1, 4.2, 1.4);
     ceilingWash.target.position.set(-0.4, 0.5, 0);
-    scene.add(ceilingWash);
-    scene.add(ceilingWash.target);
+    if (!isSoftwareGl) {
+      scene.add(ceilingWash);
+      scene.add(ceilingWash.target);
+    }
 
     const maxAniso = renderer.capabilities.getMaxAnisotropy();
     const textures: ProceduralTexturePack = createProceduralTextures(maxAniso);
@@ -560,6 +564,31 @@ export function AudioStage3D({
     let frameId = 0;
     let disposed = false;
 
+    // Backpressure for SwiftShader / software WebGL so queued 3D frames NEVER starve AudioWorklet PCM!
+    const afterSoftwareDraw = (cb: () => void) => {
+      const gl = renderer.getContext() as WebGL2RenderingContext;
+      const sync = gl.fenceSync ? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) : null;
+      gl.flush();
+      if (!sync) {
+        frameId = window.setTimeout(cb, 150);
+        return;
+      }
+      const poll = () => {
+        if (disposed) {
+          gl.deleteSync(sync);
+          return;
+        }
+        const st = gl.getSyncParameter(sync, gl.SYNC_STATUS);
+        if (st === gl.UNSIGNALED) {
+          frameId = window.setTimeout(poll, 12);
+        } else {
+          gl.deleteSync(sync);
+          frameId = window.setTimeout(cb, 150);
+        }
+      };
+      frameId = window.setTimeout(poll, 12);
+    };
+
     const projectCallouts = (speakerList: SpeakerConfig[]) => {
       const next: ProjectedCallout[] = [];
       speakerList.forEach((sp, i) => {
@@ -682,7 +711,7 @@ export function AudioStage3D({
           lm.emissiveIntensity = ledBoost;
         }
         for (const cl of rig.coveLights) {
-          cl.intensity = isDisconnected || isMuted ? 0.08 : 0.55 + spLevel * 0.65;
+          cl.intensity = isSoftwareGl || isDisconnected || isMuted ? 0 : 0.55 + spLevel * 0.65;
         }
       });
 
@@ -737,7 +766,7 @@ export function AudioStage3D({
       }
 
       if (isSoftwareGl) {
-        frameId = window.setTimeout(tick, 90);
+        afterSoftwareDraw(tick);
       } else {
         frameId = requestAnimationFrame(tick);
       }
@@ -768,7 +797,7 @@ export function AudioStage3D({
 
       textures.dispose();
       waveTexture.dispose();
-      envTarget.dispose();
+      envTarget?.dispose();
       slatGeo.dispose();
       slatMat.dispose();
       floor.geometry.dispose();
