@@ -126,6 +126,13 @@ internal static class PhoneLink
 
     internal static void Map(WebApplication ui)
     {
+        ui.MapGet("/phone/config", (HttpContext ctx) =>
+        {
+            if (ctx.Request.Host.Value != "127.0.0.1:3000") return Results.StatusCode(403);
+            string relayUrl = (Environment.GetEnvironmentVariable("SYNCBEAT_RELAY_URL") ?? "").Trim();
+            return Results.Json(new { relayUrl });
+        });
+
         ui.MapPost("/phone/{action}", async (HttpContext ctx, string action) =>
         {
             if (!IsLocalControl(ctx)) return Results.StatusCode(403);
@@ -276,7 +283,7 @@ internal static class PhoneLink
         });
 
         web.MapGet(root, () => Results.File(Path.Combine(folder, "phone.html"), "text/html; charset=utf-8"));
-        foreach (var file in new[] { "phone-signal.js", "phone-page.js", "phone-worker.js" })
+        foreach (var file in new[] { "phone-signal.js", "phone-page.js", "phone-worker.js", "phone-live-worklet.js" })
         {
             var fileName = file;
             web.MapGet(root + fileName, () => Results.File(Path.Combine(folder, fileName), "text/javascript; charset=utf-8"));

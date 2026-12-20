@@ -787,20 +787,24 @@ public sealed class TestSignalSource : IDisposable
         double durationSec = 5.0,
         float amplitude = 0.22f,
         string? endpointA = null,
-        string? endpointB = null)
+        string? endpointB = null,
+        ProbeFilterMode filterMode = ProbeFilterMode.Baseline)
     {
         Stop();
         _fanOut.ResetForNewSource();
+        bool phone = kind is ProbeSignalKind.PhoneDelay or ProbeSignalKind.PhoneRoomV3;
+        _fanOut.SetProbeFilterMode(phone ? filterMode : ProbeFilterMode.Music);
         _cts = new CancellationTokenSource();
         var token = _cts.Token;
 
-        bool phone = kind is ProbeSignalKind.PhoneDelay or ProbeSignalKind.PhoneRoomV3;
         if (kind == ProbeSignalKind.PhoneRoomV3)
             durationSec = 17.8; // Exact syncbeat-plan-v3 length (48 kHz integer-exact)
 
         _label = kind switch
         {
-            ProbeSignalKind.PhoneRoomV3 => "Room calibration v3 (syncbeat-plan-v3)",
+            ProbeSignalKind.PhoneRoomV3 => filterMode == ProbeFilterMode.Verify
+                ? "Room verification v3 (DSP active)"
+                : "Room baseline v3 (syncbeat-plan-v3)",
             ProbeSignalKind.PhoneDelay => "Phone delay chirp",
             ProbeSignalKind.EarClick => "Ear calibration",
             _ => $"Sine {frequencyHz:F0} Hz (48 kHz PCM)"
@@ -927,6 +931,7 @@ public sealed class TestSignalSource : IDisposable
                 if (ahead > 0) token.WaitHandle.WaitOne((int)Math.Ceiling(ahead));
             }
             _state = NativeSourceState.FILE_STOPPED;
+            _fanOut.SetProbeFilterMode(ProbeFilterMode.Music);
             _fanOut.Timeline.MarkSilent();
         }, token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
@@ -958,6 +963,7 @@ public sealed class TestSignalSource : IDisposable
             _task = null;
         }
         if (_state != NativeSourceState.NOT_SELECTED) _state = NativeSourceState.FILE_STOPPED;
+        _fanOut.SetProbeFilterMode(ProbeFilterMode.Music);
     }
 
     public void Dispose() => Stop();

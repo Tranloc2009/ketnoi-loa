@@ -17,6 +17,7 @@ public static class Program
 {
     private const string ListenPrefix = "http://127.0.0.1:48731/";
     private const int MaxBodyBytes = 256 * 1024;
+    private const int MaxAdviseBodyBytes = 640 * 1024; // Fits sanitized metrics + optional EXIF-stripped room photo
     private const int MaxConcurrentSseClients = 4;
 
     private static readonly HashSet<string> AllowedOrigins = new(StringComparer.OrdinalIgnoreCase)
@@ -204,6 +205,24 @@ public static class Program
                 return;
             }
 
+            if (path == "/api/ckey/status" && method == "GET")
+            {
+                await WriteJsonAsync(res, 200, coordinator.Ckey.GetStatus(), ct);
+                return;
+            }
+
+            if (path == "/api/ckey/models" && method == "GET")
+            {
+                if (!VerifyToken(req.Headers["X-SyncBeat-Token"], sessionTokenUtf8))
+                {
+                    await WriteJsonAsync(res, 401, new { error = "Missing or invalid session token", code = "UNAUTHORIZED" }, ct);
+                    return;
+                }
+                var (ok, models, err) = await coordinator.Ckey.ListModelsAsync(ct);
+                await WriteJsonAsync(res, ok ? 200 : 422, new { ok, models, error = err }, ct);
+                return;
+            }
+
             if (path == "/api/pcm" && method == "GET" && req.IsWebSocketRequest)
             {
                 if (origin == null || !AllowedOrigins.Contains(origin))
@@ -231,7 +250,8 @@ public static class Program
                     return;
                 }
 
-                string? body = await ReadBoundedJsonBodyAsync(req, ct);
+                int maxBytes = path == "/api/ckey/advise" ? MaxAdviseBodyBytes : MaxBodyBytes;
+                string? body = await ReadBoundedJsonBodyAsync(req, ct, maxBytes);
                 if (body == null)
                 {
                     await WriteJsonAsync(res, 413, new { error = "Payload too large or invalid Content-Type", code = "INVALID_BODY" }, ct);
@@ -427,7 +447,10 @@ public static class Program
                             "ear-click" => ProbeSignalKind.EarClick,
                             _ => ProbeSignalKind.Sine
                         };
-                        coordinator.StartProbe(kind, req.FrequencyHz ?? 440.0, req.DurationSec ?? 5.0, epA, epB);
+                        var filterMode = string.Equals(req.FilterMode, "verify", StringComparison.OrdinalIgnoreCase)
+                            ? ProbeFilterMode.Verify
+                            : ProbeFilterMode.Baseline;
+                        coordinator.StartProbe(kind, req.FrequencyHz ?? 440.0, req.DurationSec ?? 5.0, epA, epB, filterMode);
                     }
                     else
                     {
@@ -561,6 +584,32 @@ public static class Program
             return;
         }
 
+        if (path == "/api/ckey/config")
+        {
+            var req = JsonSerializer.Deserialize<CkeyConfigRequest>(body, JsonOptions);
+            if (req == null)
+            {
+                await WriteJsonAsync(res, 400, new { error = "Invalid CKEY config payload", code = "INVALID_INPUT" }, ct);
+                return;
+            }
+            var (ok, status, message) = await coordinator.Ckey.ConfigureAsync(req, ct);
+            await WriteJsonAsync(res, ok ? 200 : 422, new { ok, status, message }, ct);
+            return;
+        }
+
+        if (path == "/api/ckey/advise")
+        {
+            var req = JsonSerializer.Deserialize<PlacementAdviseRequest>(body, JsonOptions);
+            if (req == null)
+            {
+                await WriteJsonAsync(res, 400, new { error = "Invalid advise payload", code = "INVALID_INPUT" }, ct);
+                return;
+            }
+            var advice = await coordinator.Ckey.AdvisePlacementAsync(req, ct);
+            await WriteJsonAsync(res, 200, new { ok = true, advice }, ct);
+            return;
+        }
+
         await WriteJsonAsync(res, 404, new { error = "Endpoint not found", code = "NOT_FOUND" }, ct);
     }
 
@@ -607,9 +656,9 @@ public static class Program
         return CryptographicOperations.FixedTimeEquals(providedUtf8, expectedUtf8);
     }
 
-    private static async Task<string?> ReadBoundedJsonBodyAsync(HttpListenerRequest req, CancellationToken ct)
+    private static async Task<string?> ReadBoundedJsonBodyAsync(HttpListenerRequest req, CancellationToken ct, int maxBytes = MaxBodyBytes)
     {
-        if (req.ContentLength64 > MaxBodyBytes) return null;
+        if (req.ContentLength64 > maxBytes) return null;
         string ctHeader = req.ContentType ?? string.Empty;
         if (req.HasEntityBody && !ctHeader.Contains("application/json", StringComparison.OrdinalIgnoreCase))
             return null;
@@ -622,7 +671,7 @@ public static class Program
             int read = await req.InputStream.ReadAsync(buffer, ct);
             if (read <= 0) break;
             total += read;
-            if (total > MaxBodyBytes) return null;
+            if (total > maxBytes) return null;
             ms.Write(buffer, 0, read);
         }
         return total == 0 ? "{}" : Encoding.UTF8.GetString(ms.ToArray());
@@ -658,7 +707,7 @@ public static class Program
 
     private sealed record EndpointIdRequest(string EndpointId);
     private sealed record MasterVolumeRequest(float Volume, bool Muted);
-    private sealed record SelectSourceRequest(string Kind, uint? ProcessId, string? FilePath, double? FrequencyHz, double? DurationSec, string? EndpointId, string? SignalKind = null, string? EndpointA = null, string? EndpointB = null);
+    private sealed record SelectSourceRequest(string Kind, uint? ProcessId, string? FilePath, double? FrequencyHz, double? DurationSec, string? EndpointId, string? SignalKind = null, string? EndpointA = null, string? EndpointB = null, string? FilterMode = null);
     private sealed record ApplyV3DspRequest(MasterV3LayerDto? Master, Dictionary<string, SpeakerV3LayerDto>? Speakers);
     private sealed record SeekRequest(double PositionSec);
     private sealed record ManualSyncRequest(string EndpointId, double ManualDelayMs, double? CompensationDelayMs);

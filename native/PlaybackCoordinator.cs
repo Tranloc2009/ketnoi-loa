@@ -29,7 +29,7 @@ public sealed record DiagnosticsSnapshotDto(
 /// </summary>
 public sealed class PlaybackCoordinator : IDisposable
 {
-    public const string EngineVersion = "3.0.0";
+    public const string EngineVersion = "3.1.0";
     private readonly object _outputGate = new();
     private readonly object _snapshotGate = new();
     private CalibrationSnapshot? _calibrationSnapshot;
@@ -49,6 +49,7 @@ public sealed class PlaybackCoordinator : IDisposable
     private readonly ProcessLoopbackSource _loopback;
     private readonly FlacFileSource _flacSource;
     private readonly TestSignalSource _testSource;
+    private readonly CkeyService _ckey;
     private readonly EndpointNotificationService _notifications;
 
     private string _activeSourceKind = "none";
@@ -61,6 +62,7 @@ public sealed class PlaybackCoordinator : IDisposable
         _loopback = new ProcessLoopbackSource(_fanOut);
         _flacSource = new FlacFileSource(_fanOut);
         _testSource = new TestSignalSource(_fanOut);
+        _ckey = new CkeyService();
 
         // Never stop or initialize WASAPI on an IMMNotificationClient callback.
         // Reconcile the actual live endpoint states on a serialized worker instead.
@@ -143,6 +145,7 @@ public sealed class PlaybackCoordinator : IDisposable
 
     public DeviceManager Devices => _devices;
     public AudioFanOutEngine FanOut => _fanOut;
+    public CkeyService Ckey => _ckey;
 
     public (bool Ok, SpeakerBranchDiagnostics? Branch, string? Error) AttachOutput(SpeakerBranchSettings settings)
     {
@@ -323,13 +326,13 @@ public sealed class PlaybackCoordinator : IDisposable
         _testSource.StartSine(freqHz, clampedDur, endpointId: endpointId);
     }
 
-    public void StartProbe(ProbeSignalKind kind, double freqHz, double durationSec, string? endpointA, string? endpointB)
+    public void StartProbe(ProbeSignalKind kind, double freqHz, double durationSec, string? endpointA, string? endpointB, ProbeFilterMode filterMode = ProbeFilterMode.Baseline)
     {
         StopAllSources();
         _activeSourceKind = "test-tone";
         double clampedDur = kind == ProbeSignalKind.PhoneRoomV3 ? 17.8 : Math.Clamp(durationSec, 0.5, 60.0);
         Interlocked.Exchange(ref _probeDeadlineTicks, DateTime.UtcNow.AddSeconds(clampedDur + 4.0).Ticks);
-        _testSource.StartProbe(kind, freqHz, clampedDur, 0.22f, endpointA, endpointB);
+        _testSource.StartProbe(kind, freqHz, clampedDur, 0.22f, endpointA, endpointB, filterMode);
     }
 
     public void PauseActiveSource()
@@ -468,6 +471,7 @@ public sealed class PlaybackCoordinator : IDisposable
         _loopback.Dispose();
         _flacSource.Dispose();
         _testSource.Dispose();
+        _ckey.Dispose();
         lock (_outputGate)
         {
             _desiredOutputs.Clear();

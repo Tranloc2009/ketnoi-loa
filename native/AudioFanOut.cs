@@ -2,6 +2,13 @@ using System.Collections.Concurrent;
 
 namespace SyncBeat.Native;
 
+public enum ProbeFilterMode
+{
+    Music,
+    Baseline,
+    Verify
+}
+
 public enum SpeakerBranchState
 {
     INITIALIZING,
@@ -163,6 +170,8 @@ public sealed class SpeakerBranchProcessor : IDisposable
     private double _lastPeak;
     private volatile bool _hasSignal;
     private volatile bool _disposed;
+    private volatile bool _bypassAutoLayers;
+    private volatile bool _suppressMonoFold;
     private volatile string? _runtimeError;
     private volatile SpeakerBranchState _state = SpeakerBranchState.INITIALIZING;
 
@@ -283,6 +292,12 @@ public sealed class SpeakerBranchProcessor : IDisposable
         Volatile.Write(ref _driftPpm, Math.Clamp(ppm, -500.0, 500.0));
     }
 
+    public void SetProbeBypassState(bool bypassAutoLayers, bool suppressMonoFold)
+    {
+        _bypassAutoLayers = bypassAutoLayers;
+        _suppressMonoFold = suppressMonoFold;
+    }
+
     public void UpdateEq(ParametricEqDto dto, bool snapImmediate = false)
     {
         _speakerEq.UpdateConfig(dto, SampleRate, snapImmediate);
@@ -385,14 +400,35 @@ public sealed class SpeakerBranchProcessor : IDisposable
             }
         }
 
-        // 1. Channel role routing (Left / Right / Stereo) + optional headroom-safe mono bass fold
-        _v3Dsp.ApplyChannelRoleWithOptionalBassFold(destinationInterleavedStereo, _channelRole);
+        // 1. Channel role routing (Left / Right / Stereo) + optional headroom-safe mono bass fold (suppressed on dual-mono calibration probes)
+        if (_suppressMonoFold)
+        {
+            if (_channelRole == "left")
+            {
+                for (int i = 0; i + 1 < destinationInterleavedStereo.Length; i += 2)
+                    destinationInterleavedStereo[i + 1] = destinationInterleavedStereo[i];
+            }
+            else if (_channelRole == "right")
+            {
+                for (int i = 0; i + 1 < destinationInterleavedStereo.Length; i += 2)
+                    destinationInterleavedStereo[i] = destinationInterleavedStereo[i + 1];
+            }
+        }
+        else
+        {
+            _v3Dsp.ApplyChannelRoleWithOptionalBassFold(destinationInterleavedStereo, _channelRole);
+        }
 
         // 2. Per-speaker manual 24-band Parametric EQ (at this speaker's exact sample rate!)
         _speakerEq.ProcessInterleavedStereo(destinationInterleavedStereo);
 
         // 3. Per-speaker v3 DSP layers (Relative Trim dB -> Bass Cut Shelf/HPF -> Auto EQ <= 6 bands)
-        _v3Dsp.ProcessInPlace(destinationInterleavedStereo);
+        // Strictly bypassed during Baseline probe so calibration never stacks prior automatic filters;
+        // strictly ACTIVE during Verify probe and Music so verification genuinely audits the new DSP!
+        if (!_bypassAutoLayers)
+        {
+            _v3Dsp.ProcessInPlace(destinationInterleavedStereo);
+        }
 
         // 4. Smooth per-speaker delay line (0..1000 ms, click-free slewing)
         _delayLine.ProcessInPlace(destinationInterleavedStereo);
@@ -494,12 +530,25 @@ public sealed class AudioFanOutEngine : IDisposable
     private volatile bool _masterMuted;
     private MasterV3LayerDto _masterV3 = new();
     private long _v3Revision;
+    private volatile ProbeFilterMode _probeFilterMode = ProbeFilterMode.Music;
 
     public MasterTimeline Timeline { get; } = new();
     public ParametricEqProcessor MasterEq { get; } = new(MasterTimeline.MasterSampleRate);
     public ParametricEqProcessor RoomEq { get; } = new(MasterTimeline.MasterSampleRate);
     public long ActiveV3Revision => Interlocked.Read(ref _v3Revision);
+    public ProbeFilterMode CurrentProbeFilterMode => _probeFilterMode;
     public bool BassFallbackActive => _branches.Values.Any(b => b.V3Dsp.BassFallbackActive);
+
+    public void SetProbeFilterMode(ProbeFilterMode mode)
+    {
+        _probeFilterMode = mode;
+        bool bypassAuto = mode == ProbeFilterMode.Baseline;
+        bool suppressFold = mode != ProbeFilterMode.Music;
+        foreach (var branch in _branches.Values)
+        {
+            branch.SetProbeBypassState(bypassAuto, suppressFold);
+        }
+    }
 
     public IReadOnlyCollection<SpeakerBranchProcessor> Branches => _branches.Values.ToArray();
 
@@ -630,6 +679,7 @@ public sealed class AudioFanOutEngine : IDisposable
         {
             branch.V3Dsp.UpdateSpeakerLayers(savedV3);
         }
+        branch.SetProbeBypassState(_probeFilterMode == ProbeFilterMode.Baseline, _probeFilterMode != ProbeFilterMode.Music);
         _branches[settings.EndpointId] = branch;
         branch.Start();
         ReconcileBassRoles();
@@ -695,11 +745,23 @@ public sealed class AudioFanOutEngine : IDisposable
             working = _masterScratch.AsSpan(0, produced);
         }
 
-        // Skip music EQ / Room EQ during phone acoustic probe so calibration measures the clean baseline.
+        // v3.1 Probe Filter Routing:
+        // - Baseline probe: runs user MasterEq only, strictly skips RoomEq (and branch skips Trim/Bass/AutoEQ).
+        // - Verify probe & Music: runs BOTH MasterEq AND RoomEq (and branch runs Trim/Bass/AutoEQ/Delay) so
+        //   verification acoustically validates the exact new room configuration in real PCM!
         if (!phone)
         {
             MasterEq.ProcessInterleavedStereo(working);
             RoomEq.ProcessInterleavedStereo(working);
+        }
+        else if (_probeFilterMode == ProbeFilterMode.Verify)
+        {
+            MasterEq.ProcessInterleavedStereo(working);
+            RoomEq.ProcessInterleavedStereo(working);
+        }
+        else if (_probeFilterMode == ProbeFilterMode.Baseline)
+        {
+            MasterEq.ProcessInterleavedStereo(working);
         }
 
         // Apply smooth Master Volume / Mute

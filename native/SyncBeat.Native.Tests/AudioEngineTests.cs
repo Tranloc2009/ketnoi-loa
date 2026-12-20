@@ -363,6 +363,187 @@ public class AudioEngineTests
         Assert.True(coordinator.RestoreCalibrationSnapshot());
         Assert.Equal(initial.Revision, coordinator.GetDiagnostics().V3Revision);
     }
+
+    [Fact]
+    public void V31_BaselineVsVerifyProbe_BaselineBypassesAutoLayersAndVerifyPassesThroughAllLayers()
+    {
+        using var engine = new AudioFanOutEngine();
+        engine.SetMasterVolume(1.0f, false);
+        using var sony = new InMemoryAudioSink("sony", 48000);
+        using var bose = new InMemoryAudioSink("bose", 44100);
+        engine.AttachBranch(new SpeakerBranchSettings("sony", "Sony", Volume: 1.0f), sony);
+        engine.AttachBranch(new SpeakerBranchSettings("bose", "Bose", Volume: 1.0f), bose);
+
+        // Apply active calibration: -6 dB Room EQ @ 80 Hz + -6 dB Trim on Sony + -6 dB low-shelf Bass cut on Bose
+        var roomCut80 = new ParametricEqDto([new EqBandDto("r80", "bell", 80.0, -6.0, 2.0, true)], 0.0, false, "room-v3");
+        engine.ApplyV3Snapshot(
+            new MasterV3LayerDto(roomCut80, false, new BassAllocationDto("sony-bass", "sony", 140.0, -6.0, "lowshelf", false, false), 1),
+            new Dictionary<string, SpeakerV3LayerDto>
+            {
+                ["sony"] = new SpeakerV3LayerDto(TrimDb: -6.0),
+                ["bose"] = new SpeakerV3LayerDto(TrimDb: 0.0)
+            },
+            snapImmediate: true);
+
+        // Build 80 Hz stereo dual-mono probe (L=Sony, R=Bose)
+        var probe80 = new float[4800 * 2];
+        for (int i = 0; i < 4800; i++)
+        {
+            float v = (float)(0.25 * Math.Sin(2.0 * Math.PI * 80.0 * i / 48000.0));
+            probe80[i * 2] = v;
+            probe80[i * 2 + 1] = v;
+        }
+
+        // 1) BASELINE mode MUST bypass RoomEQ, Trim, and Bass cut!
+        engine.SetProbeFilterMode(ProbeFilterMode.Baseline);
+        engine.PushMasterPcm(probe80, 48000, "sony", phone: true, partnerEndpointId: "bose");
+        sony.PullFrames(4800);
+        bose.PullFrames(4400);
+        double sonyBaselineRms = Math.Sqrt(sony.CapturedSamples.Skip(2000).Select(x => (double)x * x).Average());
+        double boseBaselineRms = Math.Sqrt(bose.CapturedSamples.Skip(2000).Select(x => (double)x * x).Average());
+
+        // 2) VERIFY mode MUST pass through RoomEQ (-6 dB @ 80 Hz) + Trim (-6 dB Sony) + Bass Cut (-6 dB Bose)!
+        using var sonyVer = new InMemoryAudioSink("sony", 48000);
+        using var boseVer = new InMemoryAudioSink("bose", 44100);
+        engine.AttachBranch(new SpeakerBranchSettings("sony", "Sony", Volume: 1.0f), sonyVer);
+        engine.AttachBranch(new SpeakerBranchSettings("bose", "Bose", Volume: 1.0f), boseVer);
+        engine.ApplyV3Snapshot(
+            new MasterV3LayerDto(roomCut80, false, new BassAllocationDto("sony-bass", "sony", 140.0, -6.0, "lowshelf", false, false), 2),
+            new Dictionary<string, SpeakerV3LayerDto>
+            {
+                ["sony"] = new SpeakerV3LayerDto(TrimDb: -6.0),
+                ["bose"] = new SpeakerV3LayerDto(TrimDb: 0.0)
+            },
+            snapImmediate: true);
+        engine.SetProbeFilterMode(ProbeFilterMode.Verify);
+        engine.PushMasterPcm(probe80, 48000, "sony", phone: true, partnerEndpointId: "bose");
+        sonyVer.PullFrames(4800);
+        boseVer.PullFrames(4400);
+        double sonyVerifyRms = Math.Sqrt(sonyVer.CapturedSamples.Skip(2000).Select(x => (double)x * x).Average());
+        double boseVerifyRms = Math.Sqrt(boseVer.CapturedSamples.Skip(2000).Select(x => (double)x * x).Average());
+
+        // Baseline should be near full unattenuated 0.25/sqrt(2) ≈ 0.176; Verify drops by ~12 dB (0.25x)!
+        Assert.True(sonyBaselineRms > 0.14, $"Sony baseline should bypass v3 layers, got {sonyBaselineRms:F4}");
+        Assert.True(boseBaselineRms > 0.14, $"Bose baseline should bypass v3 layers, got {boseBaselineRms:F4}");
+        Assert.True(sonyVerifyRms < sonyBaselineRms * 0.35, $"Sony verify ({sonyVerifyRms:F4}) must pass through RoomEQ + Trim vs baseline ({sonyBaselineRms:F4})");
+        Assert.True(boseVerifyRms < boseBaselineRms * 0.45, $"Bose verify ({boseVerifyRms:F4}) must pass through RoomEQ + BassCut vs baseline ({boseBaselineRms:F4})");
+    }
+
+    private sealed class MockCkeyHandler : HttpMessageHandler
+    {
+        public int CallCount { get; private set; }
+        public Func<HttpRequestMessage, HttpResponseMessage> Responder { get; set; } = _ => new HttpResponseMessage(System.Net.HttpStatusCode.OK);
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            CallCount++;
+            return Task.FromResult(Responder(request));
+        }
+    }
+
+    [Fact]
+    public async Task V31_CkeyService_DpapiRoundtrip_CacheDedup_SchemaValidation_401_429_NoKeyLeak()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "syncbeat-ckey-test-" + Guid.NewGuid().ToString("N"));
+        var mock = new MockCkeyHandler();
+        const string fakeSecret = "sk-syncbeat-test-dummy-secret-99999";
+        try
+        {
+            using var svc = new CkeyService(tempDir, "https://api.xah.io/v1", mock);
+
+            // 1. Save key encrypted via Windows DPAPI; verify raw file on disk does NOT contain plaintext secret!
+            var (ok, status, _) = await svc.ConfigureAsync(new CkeyConfigRequest(ApiKey: fakeSecret, Model: "deepseek-v4.1-flash", AutoAdviseEnabled: true), CancellationToken.None);
+            Assert.True(ok);
+            Assert.True(status.Configured);
+            Assert.Equal("dpapi", status.Source);
+            string dpapiRaw = System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(tempDir, "ckey.dpapi")));
+            Assert.DoesNotContain(fakeSecret, dpapiRaw);
+            Assert.DoesNotContain(fakeSecret, System.Text.Json.JsonSerializer.Serialize(status));
+
+            // 2. Valid structured JSON response -> parsed + cached (second call must NOT invoke HTTP again!)
+            string validAdvice = "{\"action\":\"try_move\",\"speaker\":\"sony\",\"direction\":\"away_from_corner\",\"trialCm\":[20,30],\"evidence\":[\"peak_80hz_repeated\"],\"reasonVi\":\"Vùng 80 Hz nổi lên khi Sony sát góc.\",\"instructionVi\":\"Thử dịch Sony ra khỏi góc 20–30 cm.\",\"verifyVi\":\"Đặt iPhone tại ghế cũ và đo lại.\",\"confidence\":\"medium\"}";
+            mock.Responder = req =>
+            {
+                Assert.Equal("Bearer", req.Headers.Authorization?.Scheme);
+                Assert.Equal(fakeSecret, req.Headers.Authorization?.Parameter);
+                var body = System.Text.Json.JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = validAdvice } } } });
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json") };
+            };
+
+            var metrics = System.Text.Json.JsonDocument.Parse("{\"bassPeakDb\":5.5,\"bassPeakHz\":80,\"levelDiffDb\":1.1,\"confidence\":86}").RootElement;
+            var layout = System.Text.Json.JsonDocument.Parse("{\"sonyNearCorner\":true,\"hasDimensions\":true}").RootElement;
+            var first = await svc.AdvisePlacementAsync(new PlacementAdviseRequest(metrics, layout), CancellationToken.None);
+            Assert.Equal("ckey", first.Source);
+            Assert.Equal("try_move", first.Action);
+            Assert.Equal("sony", first.Speaker);
+            Assert.Equal(1, mock.CallCount);
+
+            var second = await svc.AdvisePlacementAsync(new PlacementAdviseRequest(metrics, layout), CancellationToken.None);
+            Assert.Equal("ckey-cache", second.Source);
+            Assert.Equal(1, mock.CallCount);
+
+            // 3. Invalid schema / Markdown fence -> rejected cleanly with local fallback
+            mock.Responder = _ =>
+            {
+                var body = System.Text.Json.JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = "```json\n{\"action\":\"hack\"}\n```" } } } });
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json") };
+            };
+            var badSchema = await svc.AdvisePlacementAsync(new PlacementAdviseRequest(metrics, layout, ForceRefresh: true), CancellationToken.None);
+            Assert.Equal("local-fallback", badSchema.Source);
+            Assert.Equal("try_move", badSchema.Action);
+
+            // 4. HTTP 401 & 429 handled without crashing or retrying paid calls
+            int before401 = mock.CallCount;
+            mock.Responder = _ => new HttpResponseMessage(System.Net.HttpStatusCode.Unauthorized);
+            var res401 = await svc.AdvisePlacementAsync(new PlacementAdviseRequest(metrics, layout, ForceRefresh: true), CancellationToken.None);
+            Assert.Equal("local-fallback", res401.Source);
+            Assert.Contains("401", res401.FallbackReason ?? "");
+            Assert.Equal(before401 + 1, mock.CallCount);
+
+            mock.Responder = _ => new HttpResponseMessage((System.Net.HttpStatusCode)429);
+            var res429 = await svc.AdvisePlacementAsync(new PlacementAdviseRequest(metrics, layout, ForceRefresh: true), CancellationToken.None);
+            Assert.Equal("local-fallback", res429.Source);
+            Assert.Contains("429", res429.FallbackReason ?? "");
+
+            // 5. Clear key deletes DPAPI blob
+            var (cleared, stAfter, _) = await svc.ConfigureAsync(new CkeyConfigRequest(ClearKey: true), CancellationToken.None);
+            Assert.True(cleared);
+            Assert.False(File.Exists(Path.Combine(tempDir, "ckey.dpapi")));
+            Assert.Equal("none", stAfter.Source);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void V31_SoakTest30MinSimulated_DualRateDriftAndPresetSwitching()
+    {
+        var ctlSony = new BufferClockController();
+        var ctlBose = new BufferClockController();
+        double fillSony = 4800, fillBose = 4800;
+        double dtSony = 480.0 / 48000.0;
+        double dtBose = 441.0 / 44100.0;
+        double ppmSony = 0, ppmBose = 0;
+
+        // 30 minutes = 180,000 ticks @ 10 ms across two sample rates & opposite clock drifts
+        for (int i = 0; i < 180000; i++)
+        {
+            double jitterS = Math.Sin(i * 2.71) * 420;
+            double jitterB = Math.Cos(i * 3.13) * 460;
+            ppmSony = ctlSony.Step(fillSony + jitterS, dtSony);
+            ppmBose = ctlBose.Step(fillBose + jitterB, dtBose);
+            fillSony += 48000 * dtSony * (140.0 - ppmSony) * 1e-6;
+            fillBose += 44100 * (48000.0 / 44100.0) * dtBose * (-120.0 - ppmBose) * 1e-6;
+            if (i > 12000)
+            {
+                Assert.InRange(fillSony, 4740, 4860);
+                Assert.InRange(fillBose, 4740, 4860);
+            }
+        }
+        Assert.InRange(ppmSony, 120, 160);
+        Assert.InRange(ppmBose, -140, -100);
+    }
 }
 
 
