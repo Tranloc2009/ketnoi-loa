@@ -526,7 +526,8 @@ async def main():
       await pc.get_by_text('Phát chuỗi đo gốc',exact=False).first.click()
       await phone_lan.wait_for_function("!document.querySelector('#file-fields').disabled",timeout=8000)
       assert lan_round['id']==1
-      await pc.wait_for_timeout(8100)
+      await pc.get_by_text('Đang phát chuỗi đo',exact=False).first.wait_for(timeout=15000)
+      await pc.get_by_text('Phát chuỗi đo gốc',exact=False).first.wait_for(timeout=30000)
       lan_round['reading']=make_report(-64,3.8,-14.0)
       await pc.get_by_text('Đo kiểm chứng (Lượt 2)',exact=True).first.wait_for(timeout=13000)
       print('PASS LAN starts at round zero, enables phone controls, ingests reportV3',flush=True)
