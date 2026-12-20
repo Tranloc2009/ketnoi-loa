@@ -1,4 +1,4 @@
-name: SYNCBEAT Windows v3.1 App
+name: SYNCBEAT Windows v3.1.1 Unified App
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
 
 jobs:
   package-windows-app:
-    name: Build Portable Windows v3.1 App
+    name: Build Portable Windows v3.1.1 Unified App
     runs-on: windows-latest
     permissions:
       contents: read
@@ -54,7 +54,7 @@ jobs:
             for ($i = 0; $i -lt 40; $i++) {
               try { $health = Invoke-RestMethod "$api/api/health" -TimeoutSec 1; break } catch { Start-Sleep -Milliseconds 250 }
             }
-            if ($health.version -ne '3.1.0') { throw "Native health/version mismatch: $($health.version)" }
+            if ($health.version -ne '3.1.1') { throw "Native health/version mismatch: $($health.version)" }
             $ckey = Invoke-RestMethod "$api/api/ckey/status"
             if ($ckey.baseUrl -ne 'https://api.xah.io/v1') { throw "Unexpected CKEY base URL: $($ckey.baseUrl)" }
             $session = Invoke-RestMethod "$api/api/session/bootstrap" -Method Post -Headers @{ Origin = $origin } -ContentType 'application/json' -Body '{}'
@@ -86,7 +86,7 @@ jobs:
             Start-Sleep -Milliseconds 200
             $diag = Invoke-RestMethod "$api/api/diagnostics"
             if ($diag.source.kind -ne 'web-pcm' -or $diag.masterFrames -ne 5120 -or -not $diag.source.hasSignal) { throw 'PCM did not reach master timeline' }
-            Write-Host "PASS: native v3.1.0 PCM + CKEY DPAPI status + verify probe + snapshot/apply/restore verified: $($diag.masterFrames) stereo frames; RMS $($diag.masterRms)"
+            Write-Host "PASS: native v3.1.1 PCM + CKEY DPAPI status + verify probe + snapshot/apply/restore verified: $($diag.masterFrames) stereo frames; RMS $($diag.masterRms)"
           } finally {
             $socket.Abort()
             $socket.Dispose()
@@ -150,19 +150,19 @@ jobs:
         shell: pwsh
         run: |
           @'
-          SYNCBEAT 3D v3.1.0 — PORTABLE WINDOWS X64
-          =========================================
-          1. Giai nen TOAN BO file ZIP ra mot thu muc binh thuong (khong chay truc tiep trong ZIP).
-          2. Thoat ban SYNCBEAT cu o khay he thong (neu co) truoc khi mo ban 3.1.0.
+          SYNCBEAT 3D v3.1.1 — UNIFIED ONE SCAN (PORTABLE WINDOWS X64)
+          ============================================================
+          1. Giai nen TOAN BO file SYNCBEAT-3D-Windows-3.1.1-Unified.zip ra mot thu muc binh thuong (khong chay truc tiep trong ZIP).
+          2. Thoat ban SYNCBEAT cu o khay he thong (neu co) truoc khi mo ban 3.1.1.
           3. Nhap dup SYNCBEAT-3D-Test.exe (ban build chua ky so — SmartScreen co the canh bao).
-          4. Cho Edge mo cua so SYNCBEAT 3.1.
-          5. Ket noi hai loa Bluetooth tren Windows (Sony SRS-XP500 / Bose Flex SE SoundLink), roi them ca hai trong app.
+          4. Cho Edge mo cua so SYNCBEAT 3D v3.1.1.
+          5. Ket noi hai loa Bluetooth tren Windows (Sony SRS-XP500 / Bose SoundLink Flex SE), roi them ca hai trong app.
           6. Bam nut ho phach "Can loa bang iPhone":
-             - Neu da cau hinh dia chi HTTPS Relay trong Cai dat -> AI & Ket noi (hoac bien SYNCBEAT_RELAY_URL):
-               Quet QR mot lan, cham "Bat dau can loa" tren iPhone de cap quyen micro va dat may xuong.
-               Ung dung tu do goc -> tinh DSP -> ap dung tam -> tu do kiem chung -> luu cau hinh tot nhat -> tat micro!
-             - Neu chua trien khai HTTPS Relay cong khai (hoac mat mang):
-               App tu dong dung "Che do nhap ban thu (LAN HTTP)" de gui file Ghi am (.m4a/.wav) qua Wi-Fi noi bo hoac nhap file tren PC.
+             - Mac dinh dung HTTPS Relay Cloudflare tich hop san (https://syncbeat-relay.tranhuuloc9a42009.workers.dev):
+               Quet QR mot lan bang Camera iPhone, cham "Bat dau can loa" de cap quyen micro va dat may xuong.
+               Ung dung tu do goc -> tinh DSP (do tre, am luong, Sony giu bass, Auto EQ, Room Correction) -> ap tam -> tu do kiem chung -> luu cau hinh tot nhat -> tat micro!
+             - Khi mat Internet (hoac chon chuyen thu cong):
+               App dung "Che do du phong nhap ban thu (LAN HTTP)" (da sua loi arm/reportV3/dem nguoc 7 giay) qua Wi-Fi noi bo hoac nhap file WAV/M4A tren PC.
           7. Thiet lap CKEY AI mot lan (tuy chon): Cai dat -> AI & Ket noi -> nhap API key (ma hoa cuc bo bang Windows DPAPI, khong luu trong trinh duyet hay GitHub).
           8. Phat YouTube ("Chia se tab" / "Chia se lai tab") hoac import FLAC / WAV / MP3 — hai loa dung chung cau hinh da xac minh.
           9. Thoat hoan toan: nhap phai bieu tuong SYNCBEAT o khay he thong -> "Thoat SYNCBEAT".
@@ -170,8 +170,8 @@ jobs:
 
           GIOI HAN:
           - Ban build chua ky so (unsigned).
-          - Can xac minh thuc te tren cap loa vat ly Sony SRS-XP500 + Bose Flex SE va Safari iPhone.
-          - De mo micro truc tiep tren Safari iPhone can trien khai thu muc relay/ len HTTPS cong khai (xem relay/README.md).
+          - Can xac minh thuc te tren cap loa vat ly Sony SRS-XP500 + Bose SoundLink Flex SE va iPhone Safari vat ly.
+          - Relay chi chuyen tin hieu dieu phoi va dac trung am hoc (<= 6 KB); khong bao gio gui PCM, video, giong noi hay API key CKEY.
           - Khong bao gio dong goi API key CKEY trong EXE, ZIP hay ma nguon.
           '@ | Set-Content -Path 'preview-package/READ_ME_FIRST.txt' -Encoding utf8
           Get-FileHash 'preview-package/SYNCBEAT-3D-Test.exe','preview-package/native/SyncBeat.Native.exe' -Algorithm SHA256 |
@@ -179,7 +179,7 @@ jobs:
       - name: Upload Windows portable ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: SYNCBEAT-3D-Windows-3.1.0
+          name: SYNCBEAT-3D-Windows-3.1.1-Unified
           path: preview-package/
           if-no-files-found: error
           retention-days: 14

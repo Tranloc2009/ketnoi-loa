@@ -1,4 +1,4 @@
-# SYNCBEAT 3D v3.1 — HTTPS / WSS Phone Relay
+# SYNCBEAT 3D v3.1.1 — HTTPS / WSS Phone Relay
 
 Dịch vụ ghép phiên siêu nhẹ chạy trên **Cloudflare Workers + SQLite Durable Objects** giúp **iPhone Safari** mở microphone trực tiếp qua `https://` (`isSecureContext === true`) và trao đổi tín hiệu điều phối + đặc trưng âm học (`<= 6 KB`) qua `wss://`, trong khi PC Windows giữ toàn bộ điều khiển WASAPI tại `127.0.0.1:48731`.
 
@@ -29,7 +29,7 @@ npx wrangler login
 npm run deploy        # Tự chạy predeploy (prepare-assets) rồi wrangler deploy
 ```
 
-Thứ tự ưu tiên trong SYNCBEAT 3D v3.1:
+Thứ tự ưu tiên trong SYNCBEAT 3D v3.1.1:
 1. URL Relay tùy chỉnh hợp lệ của người dùng (trong **Cài đặt → AI & Kết nối**).
 2. Biến môi trường `SYNCBEAT_RELAY_URL`.
 3. URL Cloudflare chính thức mặc định (`https://syncbeat-relay.tranhuuloc9a42009.workers.dev`).

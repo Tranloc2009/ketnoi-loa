@@ -347,7 +347,7 @@ export default {
           ok: true,
           service: 'syncbeat-relay',
           runtime: 'cloudflare-workers',
-          version: '3.1.0',
+          version: '3.1.1',
           protocol: PROTOCOL_VERSION,
           https: true,
         },

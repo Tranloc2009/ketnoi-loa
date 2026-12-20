@@ -130,6 +130,7 @@
     let micReadySent = false;
     let micInfo = { sampleRate: 48000, agc: 'unknown', ns: 'unknown', aec: 'unknown', bluetoothHint: false };
     let recordStopTimer = null;
+    let micFrameWatchdog = null;
 
     const setInfo = (msg, cls = '') => {
       infoEl.textContent = msg;
@@ -198,6 +199,8 @@
       recordingActive = false;
       clearTimeout(recordStopTimer);
       recordStopTimer = null;
+      clearTimeout(micFrameWatchdog);
+      micFrameWatchdog = null;
       capturedChunks = [];
       capturedSamples = 0;
       micReadySent = false;
@@ -258,6 +261,8 @@
           aec: micInfo.aec,
           bluetoothHint: micInfo.bluetoothHint,
         })) {
+          clearTimeout(micFrameWatchdog);
+          micFrameWatchdog = null;
           micReadySent = true;
           stateEl.textContent = 'Micro đã sẵn sàng';
           stepPill.textContent = 'Đang chờ PC…';
@@ -331,25 +336,34 @@
 
         audioCtx.onstatechange = () => {
           if (audioCtx && audioCtx.state === 'suspended' && !stopped) {
+            void audioCtx.resume().catch(() => {});
             sendRelay('phone_warning', { code: 'AUDIO_SUSPENDED', message: 'Safari tạm dừng thu âm — giữ màn hình sáng.' });
           }
         };
 
         micSource = audioCtx.createMediaStreamSource(mediaStream);
+        let workletLoaded = false;
         if (audioCtx.audioWorklet) {
-          await audioCtx.audioWorklet.addModule('phone-live-worklet.js');
-          workletNode = new AudioWorkletNode(audioCtx, 'syncbeat-mic-capture', {
-            numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1,
-          });
-          workletNode.port.onmessage = (ev) => {
-            const d = ev.data || {};
-            if (d.type === 'meter') handleMeter(d.rms, d.peak);
-            else if (d.type === 'pcm') pushPcmChunk(d.samples);
-          };
-          micSource.connect(workletNode);
-          workletNode.connect(audioCtx.destination); // worklet outputs silence
-        } else {
-          // Graceful fallback if an older Safari context lacks AudioWorklet
+          try {
+            await audioCtx.audioWorklet.addModule('phone-live-worklet.js');
+            workletNode = new AudioWorkletNode(audioCtx, 'syncbeat-mic-capture', {
+              numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1,
+            });
+            workletNode.port.onmessage = (ev) => {
+              const d = ev.data || {};
+              if (d.type === 'meter') handleMeter(d.rms, d.peak);
+              else if (d.type === 'pcm') pushPcmChunk(d.samples);
+            };
+            micSource.connect(workletNode);
+            workletNode.connect(audioCtx.destination); // worklet outputs silence
+            workletLoaded = true;
+          } catch {
+            workletNode = null;
+            workletLoaded = false;
+          }
+        }
+        if (!workletLoaded) {
+          // Graceful fallback if AudioWorklet is unavailable or blocked on an older Safari build
           legacyNode = audioCtx.createScriptProcessor(2048, 1, 1);
           legacyNode.onaudioprocess = (ev) => {
             const ch = ev.inputBuffer.getChannelData(0);
@@ -368,6 +382,23 @@
 
         micStableFrames = 0;
         micReadySent = false;
+        clearTimeout(micFrameWatchdog);
+        micFrameWatchdog = setTimeout(() => {
+          if (stopped || micReadySent) return;
+          if (audioCtx && audioCtx.state === 'suspended') {
+            void audioCtx.resume().catch(() => {});
+          }
+          if (micStableFrames < 4) {
+            stopMicrophoneTracks();
+            btnStart.classList.remove('hidden');
+            btnStart.disabled = false;
+            btnStop.classList.add('hidden');
+            const msg = 'Micro chưa trả tín hiệu âm thanh. Kiểm tra quyền Micro trên Safari hoặc tắt ứng dụng khác đang dùng mic rồi thử lại.';
+            stateEl.textContent = 'Micro chưa có tín hiệu';
+            setInfo(msg, 'err');
+            sendRelay('error', { code: 'MIC_NO_SIGNAL', message: msg });
+          }
+        }, 4500);
         meterBox.classList.remove('hidden');
         btnStart.classList.add('hidden');
         btnStop.classList.remove('hidden');
@@ -591,6 +622,8 @@
       if (document.visibilityState === 'hidden' && mediaStream && !stopped) {
         sendRelay('phone_warning', { code: 'PAGE_HIDDEN', message: 'Màn hình iPhone bị khóa hoặc ẩn trong lúc đo.' });
         setInfo('Giữ Safari mở và sáng màn hình trong khi đo.', 'warn');
+      } else if (document.visibilityState === 'visible' && audioCtx && audioCtx.state === 'suspended' && !stopped) {
+        void audioCtx.resume().catch(() => {});
       }
     });
 

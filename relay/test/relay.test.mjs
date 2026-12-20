@@ -72,7 +72,7 @@ test('Relay enforces auth, single phone, binary/secret rejection, anti-replay, r
     // 1. Health & Session creation (phone secret only in URL fragment #s=...)
     const h = await (await fetch(`${base}/health`)).json();
     assert.equal(h.ok, true);
-    assert.equal(h.version, '3.1.0');
+    assert.equal(h.version, '3.1.1');
 
     const created = await (await fetch(`${base}/api/sessions`, {
       method: 'POST',

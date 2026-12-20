@@ -160,7 +160,7 @@ async def main():
     if path.endswith('bootstrap'):
       data['token'] = 'mock-session-token-1234'
     if path.endswith('health'):
-      data.update(engine='syncbeat-native', version='3.1.0', tokenRequired=True)
+      data.update(engine='syncbeat-native', version='3.1.1', tokenRequired=True)
     if path == '/api/ckey/status':
       data = dict(ckey_state)
     if path == '/api/ckey/models':
@@ -173,7 +173,7 @@ async def main():
       )
     if path.endswith('diagnostics'):
       data.update(
-        version='3.1.0',
+        version='3.1.1',
         v3Revision=v3_state['revision'],
         bassFallbackActive=False,
         activeRoomEqBands=1 if v3_state['revision'] > 0 else 0,

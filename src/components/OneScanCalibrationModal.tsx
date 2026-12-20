@@ -194,6 +194,8 @@ export function OneScanCalibrationModal({
   // Mutable refs for async WSS callbacks without stale closures
   const relayClientRef = useRef<RelayPcClient | null>(null);
   const lanLinkRef = useRef<LanSessionLink | null>(null);
+  const sessionGenRef = useRef(0);
+  const micReadyHandledRef = useRef(false);
   const snapshotCapturedRef = useRef<boolean>(false);
   const roundIdRef = useRef(0);
   const revisionRef = useRef(1);
@@ -208,6 +210,7 @@ export function OneScanCalibrationModal({
   const probeTimerRef = useRef<number | null>(null);
   const tickTimerRef = useRef<number | null>(null);
   const watchdogTimerRef = useRef<number | null>(null);
+  const recordingStartTimerRef = useRef<number | null>(null);
   const autoAdviseSentForProfileRef = useRef<number | null>(null);
   const pcFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -234,6 +237,7 @@ export function OneScanCalibrationModal({
     if (probeTimerRef.current) { window.clearTimeout(probeTimerRef.current); probeTimerRef.current = null; }
     if (tickTimerRef.current) { window.clearInterval(tickTimerRef.current); tickTimerRef.current = null; }
     if (watchdogTimerRef.current) { window.clearTimeout(watchdogTimerRef.current); watchdogTimerRef.current = null; }
+    if (recordingStartTimerRef.current) { window.clearTimeout(recordingStartTimerRef.current); recordingStartTimerRef.current = null; }
   }, []);
 
   const totalLimiterHits = useCallback(() => {
@@ -358,6 +362,21 @@ export function OneScanCalibrationModal({
         positionIndex,
       });
 
+      // Recording-start guard: if iPhone doesn't confirm recording_started within 10s, fail safely (never emit blind probe!)
+      recordingStartTimerRef.current = window.setTimeout(() => {
+        if (abortedRef.current || roundIdRef.current !== myRoundId) return;
+        void (async () => {
+          clearTimers();
+          await restoreRollbackIfNeeded();
+          setErrorLine('iPhone chưa bắt đầu thu âm. Giữ màn hình Safari sáng, cấp quyền micro rồi thử lại.');
+          setPhase('ERROR');
+          relayClientRef.current?.send('session_state', myRoundId, revisionRef.current, {
+            state: 'ROLLBACK',
+            messageVi: 'iPhone chưa xác nhận bắt đầu thu — đã dừng an toàn.',
+          });
+        })();
+      }, 10000);
+
       // Watchdog: if phone doesn't acknowledge or finish within 42s, fail safely
       watchdogTimerRef.current = window.setTimeout(() => {
         if (abortedRef.current || roundIdRef.current !== myRoundId) return;
@@ -379,6 +398,10 @@ export function OneScanCalibrationModal({
   const playProbeForLiveRound = useCallback(
     async (roundId: number, stage: 'baseline' | 'verify') => {
       if (abortedRef.current || roundId !== roundIdRef.current) return;
+      if (recordingStartTimerRef.current) {
+        window.clearTimeout(recordingStartTimerRef.current);
+        recordingStartTimerRef.current = null;
+      }
       if (!(await ensureOutputs())) {
         await restoreRollbackIfNeeded();
         setErrorLine('Một loa bị mất kết nối trong lúc đo. Hãy nối lại loa rồi thử lại.');
@@ -571,7 +594,9 @@ export function OneScanCalibrationModal({
   // Initialize transport (Mode A: HTTPS/WSS Live Mic vs Mode B: LAN HTTP File Fallback)
   const startSession = useCallback(
     async (forceLan = false) => {
+      const myGen = ++sessionGenRef.current;
       abortedRef.current = false;
+      micReadyHandledRef.current = false;
       clearTimers();
       setErrorLine(null);
       setWarningLine(null);
@@ -581,17 +606,29 @@ export function OneScanCalibrationModal({
       roundIdRef.current = 0;
       relayClientRef.current?.close(false);
       relayClientRef.current = null;
+      if (lanLinkRef.current) {
+        void phoneLanApi('close', lanLinkRef.current.token).catch(() => {});
+        lanLinkRef.current = null;
+      }
+      setLanLink(null);
+      lanRoundRef.current = 0;
+      setLanCountdown(0);
+      setLanProbePlaying(false);
+      setLanWaitingReport(false);
 
       if (!forceLan) {
         setTransportMode('checking');
+        setRelayReason('');
         setStatusLine('Đang kiểm tra kết nối HTTPS cho micro iPhone…');
         const configuredUrl = await resolveConfiguredRelayUrl();
+        if (abortedRef.current || myGen !== sessionGenRef.current) return;
         if (configuredUrl) {
           const health = await checkRelayHealth(configuredUrl);
+          if (abortedRef.current || myGen !== sessionGenRef.current) return;
           if (health.ok) {
             try {
               const session = await createRelaySession(configuredUrl, nameA, nameB);
-              if (abortedRef.current) return;
+              if (abortedRef.current || myGen !== sessionGenRef.current) return;
               setRelayLatencyMs(typeof health.latencyMs === 'number' ? health.latencyMs : null);
               setRelaySession(session);
               setTransportMode('live-https');
@@ -600,58 +637,68 @@ export function OneScanCalibrationModal({
 
               const client = new RelayPcClient(session, {
                 onPeerStatus: (connected) => {
+                  if (myGen !== sessionGenRef.current) return;
                   setPhoneConnected(connected);
                   if (connected) {
                     setStatusLine('iPhone đã kết nối — chạm "Bắt đầu cân loa" trên điện thoại rồi đặt xuống.');
                   }
                 },
                 onMicLevel: (rms, peak) => {
+                  if (myGen !== sessionGenRef.current) return;
                   setMicLevel({ rms, peak });
                 },
                 onMicReady: (info) => {
-                  if (abortedRef.current) return;
+                  if (abortedRef.current || myGen !== sessionGenRef.current || micReadyHandledRef.current) return;
+                  micReadyHandledRef.current = true;
                   if (info.bluetoothHint) {
                     setWarningLine('Phát hiện iPhone đang dùng micro Bluetooth/AirPods — nên ngắt tai nghe để đo chính xác hơn.');
                   }
                   if (muted || pair.some((s) => s.muted || s.volume <= 0)) {
+                    micReadyHandledRef.current = false;
                     setErrorLine('Hãy bật tiếng và tăng âm lượng vừa nghe trên cả hai loa trước.');
                     client.send('cancel', 0, revisionRef.current, { reason: 'pc_muted' });
                     return;
                   }
                   void (async () => {
                     snapshotCapturedRef.current = await captureNativeCalibrationSnapshot(nativeUrl);
+                    if (abortedRef.current || myGen !== sessionGenRef.current) return;
                     setPhase('COUNTDOWN');
                     for (let s = 3; s >= 1; s--) {
-                      if (abortedRef.current) return;
+                      if (abortedRef.current || myGen !== sessionGenRef.current) return;
                       setCountdownSec(s);
                       setStatusLine(`Đặt iPhone xuống và giữ yên phòng… (${s}s)`);
                       client.send('countdown', 0, revisionRef.current, { seconds: s });
                       await new Promise((r) => window.setTimeout(r, 1000));
                     }
-                    if (!abortedRef.current) {
+                    if (!abortedRef.current && myGen === sessionGenRef.current) {
                       await startLiveRound('baseline', 0);
                     }
                   })();
                 },
                 onRecordingStarted: (rid, st) => {
+                  if (myGen !== sessionGenRef.current) return;
                   void playProbeForLiveRound(rid, st === 'verify' ? 'verify' : 'baseline');
                 },
                 onReportV3: (rid, rep) => {
+                  if (myGen !== sessionGenRef.current) return;
                   void handleLiveReportV3(rid, rep);
                 },
                 onPhoneWarning: (_code, message) => {
+                  if (myGen !== sessionGenRef.current) return;
                   setWarningLine(message);
                 },
                 onPhoneCancel: () => {
+                  if (myGen !== sessionGenRef.current) return;
                   void handleEmergencyStop(false);
                 },
                 onPhoneError: (code, message) => {
+                  if (myGen !== sessionGenRef.current) return;
                   if (code === 'ANALYSIS_FAILED' && retryCountRef.current < 1 && !abortedRef.current) {
                     retryCountRef.current += 1;
                     setPhase('RETRY');
                     setWarningLine(`${message} Đang tự thử đo lại một lần (1/1)…`);
                     window.setTimeout(() => {
-                      if (!abortedRef.current) {
+                      if (!abortedRef.current && myGen === sessionGenRef.current) {
                         void startLiveRound(activeStageRef.current, 0);
                       }
                     }, 1200);
@@ -662,14 +709,22 @@ export function OneScanCalibrationModal({
                   setPhase('ERROR');
                 },
                 onDisconnect: (permanent) => {
-                  if (permanent && !abortedRef.current) {
+                  if (permanent && !abortedRef.current && myGen === sessionGenRef.current) {
                     setWarningLine('Phiên Relay đã đóng hoặc hết hạn. Bấm Quét lại nếu cần đo mới.');
                   }
                 },
               });
 
+              if (abortedRef.current || myGen !== sessionGenRef.current) {
+                client.close(true);
+                return;
+              }
               relayClientRef.current = client;
               await client.connect();
+              if (abortedRef.current || myGen !== sessionGenRef.current) {
+                client.close(true);
+                return;
+              }
               return;
             } catch (err) {
               setRelayReason(err instanceof Error ? err.message : 'Không khởi tạo được phiên Relay HTTPS.');
@@ -680,9 +735,13 @@ export function OneScanCalibrationModal({
         } else {
           setRelayReason('Chưa cấu hình máy chủ HTTPS Relay công khai — Safari yêu cầu HTTPS để mở micro trực tiếp.');
         }
+      } else {
+        setRelayReason('Bạn đã chuyển thủ công sang chế độ dự phòng nhập bản thu (LAN HTTP).');
       }
 
       // Mode B: Honest LAN HTTP Fallback ("Chế độ nhập bản thu")
+      if (abortedRef.current || myGen !== sessionGenRef.current) return;
+      setRelaySession(null);
       setTransportMode('lan-file');
       setPhase('PAIRING');
       lanRoundRef.current = 0;
@@ -699,7 +758,10 @@ export function OneScanCalibrationModal({
           speakerB: nameB,
           pointIndex: 0,
         });
-        if (abortedRef.current) return;
+        if (abortedRef.current || myGen !== sessionGenRef.current) {
+          void phoneLanApi('close', opened.token).catch(() => {});
+          return;
+        }
         setLanLink(opened);
         lanLinkRef.current = opened;
       } catch (err) {
@@ -1095,7 +1157,7 @@ export function OneScanCalibrationModal({
 
                   <div className="max-w-md space-y-1.5">
                     <p className="text-base font-semibold text-[#F5F2EB]">
-                      LAN không tự bật mic. Bấm phát trên PC rồi chạm “Quay có tiếng” trên iPhone trong 7 giây đếm ngược. Thu tới khi hết tiếng và chọn Dùng video.
+                      Đặt điện thoại ngang tai ở chỗ bạn thường ngồi
                     </p>
                     <p className="text-xs text-[#9EA6B5] leading-relaxed">
                       Quét QR bằng Camera iPhone, chạm <strong className="text-[#F5F2EB]">“Bắt đầu cân loa”</strong> rồi đặt máy xuống.
@@ -1109,20 +1171,28 @@ export function OneScanCalibrationModal({
                 <div className="space-y-4">
                   <div className="rounded-2xl bg-[#1A1E24] border border-[#FFB55C]/25 p-3.5 flex items-start gap-3">
                     <Wifi className="w-4 h-4 text-[#FFB55C] shrink-0 mt-0.5" />
-                    <div className="text-xs space-y-1">
-                      <p className="font-semibold text-[#FFB55C]">Chế độ nhập bản thu (LAN HTTP)</p>
+                    <div className="text-xs space-y-2 flex-1">
+                      <p className="font-semibold text-[#FFB55C]">Chế độ dự phòng nhập bản thu (LAN HTTP)</p>
                       <p className="text-[#B7BDC9] leading-relaxed">
-                        {relayReason || 'Chưa cấu hình máy chủ HTTPS Relay.'}{' '}
-                        Bạn có thể thiết lập URL HTTPS Relay trong{' '}
+                        {relayReason || 'Không kết nối được máy chủ HTTPS Relay.'}{' '}
+                        Bạn có thể thử nối lại HTTPS Relay để mở micro trực tiếp trên Safari hoặc dùng QR nội bộ bên dưới.
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => void startSession(false)}
+                          className="px-3 py-1.5 rounded-lg bg-[#FFB55C]/18 hover:bg-[#FFB55C]/28 border border-[#FFB55C]/35 text-[#FFB55C] font-semibold"
+                        >
+                          Thử kết nối lại HTTPS Relay
+                        </button>
                         <button
                           type="button"
                           onClick={onOpenSettings}
-                          className="text-[#FFB55C] underline font-medium"
+                          className="px-2.5 py-1.5 rounded-lg bg-white/6 hover:bg-white/12 text-[#D4D9E2]"
                         >
-                          Cài đặt → AI &amp; Kết nối
-                        </button>{' '}
-                        để mở micro trực tiếp trên Safari, hoặc dùng QR nội bộ bên dưới để gửi bản ghi Ghi âm (.m4a/.wav).
-                      </p>
+                          Cài đặt Relay
+                        </button>
+                      </div>
                     </div>
                   </div>
 
@@ -1137,8 +1207,8 @@ export function OneScanCalibrationModal({
                       </div>
                     )}
 
-                    <p className="text-sm font-medium text-[#F5F2EB]">
-                      Đặt điện thoại ngang tai ở chỗ bạn thường ngồi
+                    <p className="text-sm font-medium text-[#F5F2EB] max-w-md leading-relaxed">
+                      LAN không tự bật mic. Bấm phát trên PC rồi chạm “Quay có tiếng” trên iPhone trong 7 giây đếm ngược. Thu tới khi hết tiếng và chọn Dùng video.
                     </p>
 
                     {lanLink?.adapters && lanLink.adapters.length > 1 && (

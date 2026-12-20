@@ -1557,7 +1557,7 @@ export default function App() {
       return;
     }
     if (!nativeStatus.connected) {
-      showToast('Chưa kết nối Windows Native Engine. Mở bản Windows v3.1 hoặc vào Cài đặt để kiểm tra.');
+      showToast('Chưa kết nối Windows Native Engine. Mở bản Windows v3.1.1 hoặc vào Cài đặt để kiểm tra.');
       return;
     }
     if (pair.length !== 2 || speakers.some((sp) => !sp.isDemo && sp.sourceNamespace !== 'win')) {
@@ -1790,7 +1790,7 @@ export default function App() {
           >
             SYNCBEAT <span className="text-[#FFB55C]">3D</span>
           </h1>
-          <span className="hidden lg:inline-block text-[10px] font-mono text-[#7E8796]">v3.1</span>
+          <span className="hidden lg:inline-block text-[10px] font-mono text-[#7E8796]">v3.1.1</span>
           {roomProfile && (
             <span className="hidden md:inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] bg-[#1A1E24] text-[#F5F2EB]/90 border border-white/10 truncate max-w-[150px]">
               {roomProfile.roomName}
@@ -2666,7 +2666,7 @@ export default function App() {
             setNativeStatus(status);
             showToast(
               status.connected
-                ? `Đã kết nối Windows Native Audio Engine (${status.version ?? 'v3.1'}).`
+                ? `Đã kết nối Windows Native Audio Engine (${status.version ?? 'v3.1.1'}).`
                 : 'Chưa thấy Windows Native Engine chạy ở 127.0.0.1:48731.',
             );
           });

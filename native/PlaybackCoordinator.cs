@@ -29,7 +29,7 @@ public sealed record DiagnosticsSnapshotDto(
 /// </summary>
 public sealed class PlaybackCoordinator : IDisposable
 {
-    public const string EngineVersion = "3.1.0";
+    public const string EngineVersion = "3.1.1";
     private readonly object _outputGate = new();
     private readonly object _snapshotGate = new();
     private CalibrationSnapshot? _calibrationSnapshot;

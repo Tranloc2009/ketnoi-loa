@@ -242,7 +242,7 @@ export function createRelayServer(options = {}) {
       res.end(JSON.stringify({
         ok: true,
         service: 'syncbeat-relay',
-        version: '3.1.0',
+        version: '3.1.1',
         protocol: PROTOCOL_VERSION,
         https: Boolean(tls || (publicBaseUrl && publicBaseUrl.startsWith('https://'))),
         activeSessions: sessions.size,

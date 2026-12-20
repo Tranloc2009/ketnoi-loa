@@ -21,7 +21,7 @@ namespace SyncBeat.Desktop;
 internal static class Program
 {
     internal const string UiUrl = "http://127.0.0.1:3000/?native=1&ui=v31";
-    internal const string ExpectedNativeVersion = "3.1.0";
+    internal const string ExpectedNativeVersion = "3.1.1";
     internal const string NativeHealthUrl = "http://127.0.0.1:48731/api/health";
 
     [STAThread]
@@ -75,7 +75,7 @@ internal sealed class SyncBeatTrayContext : ApplicationContext
         _trayIcon = new NotifyIcon
         {
             Icon = SystemIcons.Application,
-            Text = "SYNCBEAT 3D v3.1 — Audio Studio",
+            Text = "SYNCBEAT 3D v3.1.1 — Unified One Scan",
             Visible = true,
             ContextMenuStrip = menu,
         };

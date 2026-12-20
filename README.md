@@ -1,15 +1,15 @@
-# SYNCBEAT 3D v3.1 — Quét một lần, tự cân loa, AI hướng dẫn đặt loa
+# SYNCBEAT 3D v3.1.1 — Unified One Scan · Tự cân loa, AI hướng dẫn đặt loa
 
 Ứng dụng Windows Desktop phát nhạc đồng thời ra nhiều loa Bluetooth khác hãng (**Sony SRS-XP500** 48 kHz và **Bose SoundLink Flex SE** 44.1 kHz) qua **WASAPI**, kết hợp **Quét QR một lần mở micro trực tiếp trên iPhone (HTTPS + WSS)**, tự cân loa & tự đo kiểm chứng, **AI CKEY (Windows DPAPI)** tư vấn vị trí đặt loa trong **Phòng 3D cắt lớp tương tác**, và sân khấu 3D PBR dựng trực tiếp từ **Blender 5.3**.
 
-## Tính năng mới trong v3.1.0
+## Tính năng chính trong v3.1.1 (Unified One Scan)
 - **Quét một lần · Không bấm tiếp (`OneScanCalibrationModal`)**:
   - Bấm một nút duy nhất **“Cân loa bằng iPhone”** → quét QR một lần → chạm **“Bắt đầu cân loa”** trên iPhone (cấp quyền micro) → đặt điện thoại xuống.
   - Ứng dụng tự đếm ngược 3 giây → **Lượt 1 đo gốc (`filterMode: baseline`, bypass các lớp tự động v3)** → tự tính delay, cân mức, Sony giữ bass, Auto EQ & Room Correction → áp tạm cấu hình → **Lượt 2 đo kiểm chứng (`filterMode: verify`, đi qua toàn bộ lớp DSP mới)** trên chính phiên micro đang mở → tự so sánh & chọn cấu hình tốt nhất (hoặc tự hoàn tác nếu clipping/kém đi) → tự tắt mọi `MediaStreamTrack` micro → lưu kèm snapshot hoàn tác 1 chạm → trở về màn hình nhạc (giữ vị trí FLAC hoặc hiện nút **“Chia sẻ lại tab”** cho YouTube).
-- **Relay HTTPS + WSS độc lập (`relay/`)**:
-  - Cung cấp origin HTTPS hợp lệ để Safari iPhone mở `getUserMedia` + `AudioWorklet` trực tiếp, trong khi WASAPI vẫn khóa chặt tại loopback Windows `127.0.0.1:48731`.
+- **Relay HTTPS + WSS Cloudflare tích hợp mặc định (`relay/`)**:
+  - Đã triển khai sẵn trên Cloudflare Workers + SQLite Durable Objects tại `https://syncbeat-relay.tranhuuloc9a42009.workers.dev` (không cần nhập URL thủ công), cung cấp origin HTTPS hợp lệ để Safari iPhone mở `getUserMedia` + `AudioWorklet` trực tiếp, trong khi WASAPI vẫn khóa chặt tại loopback Windows `127.0.0.1:48731`.
   - Chỉ truyền trạng thái và đặc trưng đo gọn (`<= 6 KB`); chặn tuyệt đối khung nhị phân PCM, video, giọng nói hay khóa API.
-  - Khi chưa triển khai HTTPS Relay công khai hoặc mất Internet, tự chuyển sang **“Chế độ nhập bản thu (LAN HTTP)”** rõ ràng (không giả mạo micro trực tiếp).
+  - Khi không có Internet hoặc người dùng chuyển thủ công, hỗ trợ **“Chế độ dự phòng nhập bản thu (LAN HTTP)”** (đã đồng bộ lệnh `POST /phone/arm`, đọc `reportV3`, đếm ngược 7 giây và kiểm thử hồi quy từ `round = 0`) cùng nút thử kết nối lại HTTPS Relay.
 - **CKEY AI tích hợp sẵn · Thiết lập một lần (Windows DPAPI)**:
   - Endpoint cố định `https://api.xah.io/v1` (chặn redirect mang credential), khóa API mã hóa cục bộ bằng **Windows DPAPI (`CurrentUser`)** tại `%LOCALAPPDATA%\SYNCBEAT3D\ckey.dpapi` (hoặc đọc biến môi trường `SYNCBEAT_CKEY_API_KEY`). Không bao giờ lưu khóa trong trình duyệt, `localStorage`, bundle, log, EXE hay gửi lên iPhone.
   - Gợi ý bố trí loa theo schema JSON nghiêm ngặt (`keep` / `try_move` / `try_rotate` / `ask_layout` / `remeasure`) + tư vấn cục bộ offline khi AI không khả dụng + tùy chọn gửi ảnh phòng đã xóa EXIF nếu model được xác nhận hỗ trợ vision.
@@ -21,12 +21,12 @@
 - **Bảo toàn 100% tính năng v2.3 & v3.0**: Windows WASAPI Fan-Out đa sample rate (48 kHz + 44.1 kHz), Continuous Drift Correction, YouTube Tab Capture, FLAC/WAV/MP3 Library, Parametric EQ Pro 24-band, Cân loa A/B bằng tai, chuyển nhanh 3 chất âm (**Tự nhiên / Bass sâu / Rõ lời**).
 
 ## Hướng dẫn nhanh
-1. Giải nén **toàn bộ** gói **`SYNCBEAT-3D-Windows-3.1.0.zip`** ra một thư mục bình thường (thoát bản SYNCBEAT cũ ở khay hệ thống nếu có).
+1. Giải nén **toàn bộ** gói **`SYNCBEAT-3D-Windows-3.1.1-Unified.zip`** ra một thư mục bình thường (thoát bản SYNCBEAT cũ ở khay hệ thống nếu có).
 2. Nhấp đúp **`SYNCBEAT-3D-Test.exe`** (bản build chưa ký số — SmartScreen có thể hỏi xác nhận).
 3. Kết nối Bluetooth **Sony SRS-XP500** và **Bose SoundLink Flex SE** trên Windows, rồi thêm cả hai trong SYNCBEAT.
 4. *(Tùy chọn một lần)* Vào **Cài đặt → AI & Kết nối**:
    - **CKEY AI**: nhập API key một lần → **Kiểm tra & Lưu** (mã hóa bằng Windows DPAPI), chọn model và tùy chọn tự tư vấn.
-   - **iPhone HTTPS Relay**: nhập URL HTTPS sau khi deploy thư mục `relay/` (xem [relay/README.md](relay/README.md), ví dụ `cd relay && npm run deploy` lên Cloudflare Workers + Durable Objects). Nếu chưa có HTTPS Relay công khai, app sẽ tự dùng **Chế độ nhập bản thu (LAN HTTP)**.
+   - **iPhone HTTPS Relay**: đã kết nối mặc định tới `https://syncbeat-relay.tranhuuloc9a42009.workers.dev` (hiển thị trạng thái máy chủ, độ trễ đo được, nút **Kiểm tra lại** và **Khôi phục URL mặc định**). Có thể ghi đè bằng URL tùy chỉnh hoặc biến môi trường `SYNCBEAT_RELAY_URL`.
 5. Bấm **“Cân loa bằng iPhone”**, quét QR một lần, chạm **“Bắt đầu cân loa”** và đặt máy xuống.
 6. Xem kết quả **“Đã cân tại chỗ ngồi”**, gợi ý trong **Phòng 3D**, chọn nhanh **Tự nhiên / Bass sâu / Rõ lời** rồi bấm **“Xong — Về nghe nhạc”**.
 

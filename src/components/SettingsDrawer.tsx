@@ -613,7 +613,7 @@ export function SettingsDrawer({
                     <span className="text-[#9EA6B5]">Trạng thái máy chủ</span>
                     <span className={relayHealth?.ok ? 'text-[#34D399] font-medium' : 'text-[#FDE68A] font-medium'}>
                       {relayHealth?.ok
-                        ? `Hoạt động (${relayHealth.service || 'syncbeat-relay'} v${relayHealth.version || '3.1.0'})`
+                        ? `Hoạt động (${relayHealth.service || 'syncbeat-relay'} v${relayHealth.version || '3.1.1'})`
                         : relayBusy
                           ? 'Đang đo kết nối…'
                           : 'Không phản hồi · Tự dùng fallback LAN'}
