@@ -19,8 +19,8 @@ namespace SyncBeat.Desktop;
 /// </summary>
 internal static class Program
 {
-    internal const string UiUrl = "http://127.0.0.1:3000/?native=1&ui=phone23";
-    internal const string ExpectedNativeVersion = "2.3.0";
+    internal const string UiUrl = "http://127.0.0.1:3000/?native=1&ui=v3";
+    internal const string ExpectedNativeVersion = "3.0.0";
     internal const string NativeHealthUrl = "http://127.0.0.1:48731/api/health";
 
     [STAThread]
@@ -74,7 +74,7 @@ internal sealed class SyncBeatTrayContext : ApplicationContext
         _trayIcon = new NotifyIcon
         {
             Icon = SystemIcons.Application,
-            Text = "SYNCBEAT 3D – Windows Test App",
+            Text = "SYNCBEAT 3D v3.0 — Audio Studio",
             Visible = true,
             ContextMenuStrip = menu,
         };
@@ -237,6 +237,7 @@ internal sealed class SyncBeatTrayContext : ApplicationContext
         _closing = true;
 
         _shutdown.Cancel();
+        try { PhoneLink.Shutdown(); } catch { /* ignore */ }
         try
         {
             if (_webHost != null)

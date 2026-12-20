@@ -232,6 +232,12 @@ export interface NativeBranchDiagnostics {
   isClipping: boolean;
   activeEqBands: number;
   lastError: string | null;
+  samplePeakDbfs?: number;
+  limiterHitCount?: number;
+  trimDb?: number;
+  bassRole?: 'owner' | 'cut' | 'full-range' | 'fallback';
+  bassFallbackActive?: boolean;
+  activeAutoEqBands?: number;
 }
 
 export interface NativeDiagnosticsSnapshot {
@@ -248,6 +254,10 @@ export interface NativeDiagnosticsSnapshot {
   activeMasterEqBands: number;
   attachedBranchCount: number;
   noOutputWarning: boolean;
+  v3Revision?: number;
+  bassFallbackActive?: boolean;
+  activeRoomEqBands?: number;
+  masterLimiterHitCount?: number;
   source: {
     kind: string;
     state: string;

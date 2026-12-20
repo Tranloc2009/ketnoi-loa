@@ -330,7 +330,15 @@ export async function selectNativeSource(
   payload:
     | { kind: 'youtube-process'; processId?: number }
     | { kind: 'flac-file'; filePath: string }
-    | { kind: 'test-tone'; frequencyHz?: number; durationSec?: number; endpointId?: string },
+    | {
+        kind: 'test-tone';
+        frequencyHz?: number;
+        durationSec?: number;
+        endpointId?: string;
+        signalKind?: 'sine' | 'ear-click' | 'phone-delay' | 'phone-room-v3';
+        endpointA?: string;
+        endpointB?: string;
+      },
   baseUrl = DEFAULT_NATIVE_LOOPBACK_URL,
 ): Promise<{ ok: boolean; error?: string }> {
   const res = await nativePost<{ ok: boolean; error?: string }>(
@@ -339,6 +347,61 @@ export async function selectNativeSource(
     baseUrl,
   );
   return res ?? { ok: false, error: 'Không kết nối được Native Engine.' };
+}
+
+export async function captureNativeCalibrationSnapshot(
+  baseUrl = DEFAULT_NATIVE_LOOPBACK_URL,
+): Promise<boolean> {
+  const res = await nativePost<{ ok: boolean }>('/api/calibration/snapshot', {}, baseUrl);
+  return Boolean(res?.ok);
+}
+
+export async function restoreNativeCalibrationSnapshot(
+  baseUrl = DEFAULT_NATIVE_LOOPBACK_URL,
+): Promise<boolean> {
+  const res = await nativePost<{ ok: boolean }>('/api/calibration/restore', {}, baseUrl);
+  return Boolean(res?.ok);
+}
+
+export interface NativeV3DspPayload {
+  master: {
+    roomEq: unknown;
+    roomEqBypass: boolean;
+    bassPlan: {
+      mode: string;
+      bassOwnerEndpointId: string | null;
+      cutoffHz: number;
+      shelfCutDb: number;
+      filterType: string;
+      monoBassFold: boolean;
+      bypass: boolean;
+    };
+    revision: number;
+  };
+  speakers: Record<
+    string,
+    {
+      trimDb: number;
+      trimBypass: boolean;
+      autoEq: unknown;
+      autoEqBypass: boolean;
+    }
+  >;
+}
+
+export async function applyNativeV3Dsp(
+  payload: NativeV3DspPayload,
+  baseUrl = DEFAULT_NATIVE_LOOPBACK_URL,
+): Promise<boolean> {
+  const res = await nativePost<{ ok: boolean }>('/api/dsp/v3', payload, baseUrl);
+  return Boolean(res?.ok);
+}
+
+export async function resetNativeV3Dsp(
+  baseUrl = DEFAULT_NATIVE_LOOPBACK_URL,
+): Promise<boolean> {
+  const res = await nativePost<{ ok: boolean }>('/api/dsp/v3/reset', {}, baseUrl);
+  return Boolean(res?.ok);
 }
 
 export async function controlNativePlayback(
