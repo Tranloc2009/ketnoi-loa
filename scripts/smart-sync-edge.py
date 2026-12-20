@@ -522,7 +522,8 @@ async def main():
       await pc.wait_for_timeout(1500)
       await pc.get_by_test_id('primary-calibrate-btn').click()
       await pc.get_by_test_id('onescan-qr-box').wait_for(timeout=12000)
-      assert await phone_lan.locator('#file-fields').is_disabled()
+      assert lan_round['id']==0
+      assert await phone_lan.locator('#file-fields').evaluate('(el)=>el.disabled')
       await pc.get_by_text('Phát chuỗi đo gốc',exact=False).first.click()
       await phone_lan.wait_for_function("!document.querySelector('#file-fields').disabled",timeout=8000)
       assert lan_round['id']==1
