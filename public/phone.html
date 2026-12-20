@@ -3,105 +3,164 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>SYNCBEAT 3.0 · Cân phòng</title>
+<title>SYNCBEAT 3.1 · Cân loa bằng iPhone</title>
 <style>
   :root {
-    --bg: #0f1216;
-    --card: #1a1f26;
-    --text: #f6f4ef;
-    --muted: #aeb6c2;
-    --amber: #e89a3c;
-    --ok: #34d399;
-    --warn: #fbbf24;
-    --err: #f87171;
+    --bg: #101216;
+    --card: #1A1E24;
+    --surface: #222730;
+    --text: #F5F2EB;
+    --muted: #9FA8B7;
+    --amber: #FFB55C;
+    --ok: #34D399;
+    --warn: #FBBF24;
+    --err: #F87171;
   }
-  * { box-sizing: border-box; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body {
     margin: 0;
+    min-height: 100dvh;
     background: var(--bg);
     color: var(--text);
-    font: 16px/1.5 system-ui, -apple-system, sans-serif;
+    font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
     padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   }
   main {
-    max-width: 480px;
+    max-width: 460px;
     margin: 0 auto;
-    padding: 24px 20px 36px;
+    padding: 20px 20px 32px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
   }
-  .brand {
+  .top {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: 12px;
+    gap: 12px;
+  }
+  .brand {
+    font-size: 13px;
     font-weight: 700;
     letter-spacing: 1.8px;
     color: var(--amber);
-    text-transform: uppercase;
   }
-  .step-pill {
-    letter-spacing: 0;
-    text-transform: none;
-    background: rgba(232, 154, 60, 0.16);
-    color: #ffd08d;
+  .pill {
+    background: rgba(255, 181, 92, 0.14);
+    color: #FFD7A3;
     border-radius: 999px;
-    padding: 4px 10px;
+    padding: 5px 12px;
     font-size: 12px;
     font-weight: 600;
+    white-space: nowrap;
   }
+  .pill.ok { background: rgba(52, 211, 153, 0.15); color: var(--ok); }
+  .pill.fallback { background: rgba(255, 255, 255, 0.08); color: var(--muted); }
   h1 {
-    font-size: 28px;
-    margin: 18px 0 8px;
-    line-height: 1.2;
+    font-size: 26px;
+    margin: 4px 0 0;
+    line-height: 1.22;
+    font-weight: 700;
   }
-  p, small { color: var(--muted); margin: 0 0 12px; }
+  .lead { color: var(--muted); margin: 0; font-size: 15px; }
   .speakers {
     display: flex;
-    gap: 8px;
     flex-wrap: wrap;
-    margin: 10px 0 0;
+    gap: 8px;
   }
-  .spk-chip {
-    background: rgba(255,255,255,0.06);
-    border: 1px solid rgba(255,255,255,0.1);
-    color: var(--text);
-    font-size: 13px;
-    padding: 5px 10px;
-    border-radius: 10px;
-  }
-  section {
+  .chip {
     background: var(--card);
     border: 1px solid rgba(255,255,255,0.08);
-    border-radius: 20px;
-    padding: 18px;
-    margin: 18px 0;
+    border-radius: 12px;
+    padding: 6px 12px;
+    font-size: 13px;
+    color: var(--text);
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 22px;
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
   }
   #state {
-    display: block;
-    color: #ffd08d;
-    font-size: 17px;
-    margin-bottom: 12px;
+    font-size: 18px;
+    font-weight: 650;
+    color: var(--text);
   }
-  label.action {
+  .meter-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .meter-track {
+    height: 10px;
+    border-radius: 999px;
+    background: rgba(255,255,255,0.08);
+    overflow: hidden;
+  }
+  .meter-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--ok), var(--amber));
+    transition: width 70ms linear;
+  }
+  .meter-meta {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .progress-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .progress-track {
+    height: 8px;
+    border-radius: 999px;
+    background: rgba(255,255,255,0.08);
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: var(--amber);
+    transition: width 250ms ease;
+  }
+  .btn, label.action {
     display: flex;
     align-items: center;
     justify-content: center;
-    min-height: 52px;
+    width: 100%;
+    min-height: 54px;
+    border: 0;
+    border-radius: 16px;
+    padding: 14px 18px;
+    font: 700 16px/1.2 inherit;
+    cursor: pointer;
     text-align: center;
     position: relative;
     overflow: hidden;
-    border-radius: 14px;
-    padding: 14px 16px;
-    margin: 10px 0;
-    font-weight: 700;
-    font-size: 16px;
-    background: var(--amber);
-    color: #14171a;
-    cursor: pointer;
   }
-  label.action.secondary {
-    background: #2f3641;
+  .btn.primary, label.action.primary {
+    background: var(--amber);
+    color: #12151A;
+  }
+  .btn.secondary, label.action.secondary {
+    background: var(--surface);
     color: var(--text);
   }
+  .btn.danger {
+    background: rgba(248, 113, 113, 0.16);
+    color: #FCA5A5;
+    border: 1px solid rgba(248, 113, 113, 0.35);
+  }
+  .btn:disabled { opacity: 0.4; cursor: default; }
   input[type="file"] {
     position: absolute;
     inset: 0;
@@ -110,57 +169,102 @@
     height: 100%;
     cursor: pointer;
   }
-  fieldset { border: 0; padding: 0; margin: 0; }
+  fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 10px; }
   fieldset:disabled { opacity: 0.35; }
   #info {
-    margin-top: 12px;
     font-size: 14px;
-    color: var(--text);
-    min-height: 24px;
+    color: var(--muted);
+    min-height: 22px;
   }
   #info.ok { color: var(--ok); }
   #info.warn { color: var(--warn); }
   #info.err { color: var(--err); }
+  .result-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+  }
+  .stat {
+    background: var(--surface);
+    border-radius: 14px;
+    padding: 10px 8px;
+    text-align: center;
+  }
+  .stat b { display: block; font-size: 16px; color: var(--text); }
+  .stat span { font-size: 11px; color: var(--muted); }
+  .hidden { display: none !important; }
   .hint {
     background: rgba(255,255,255,0.04);
-    border-radius: 14px;
-    padding: 12px 14px;
-    font-size: 14px;
+    border-radius: 16px;
+    padding: 14px;
+    font-size: 13px;
     color: var(--muted);
-    margin: 14px 0;
   }
-  small { display: block; font-size: 12px; line-height: 1.45; }
+  small { font-size: 12px; color: #7F8898; line-height: 1.45; }
 </style>
 </head>
 <body>
 <main>
-  <div class="brand">
-    <span>SYNCBEAT 3.0</span>
-    <span id="step" class="step-pill">Chờ phiên</span>
+  <div class="top">
+    <span class="brand">SYNCBEAT 3.1</span>
+    <span id="step" class="pill">Đang nối…</span>
   </div>
-  <h1 id="title">Cân phòng bằng iPhone</h1>
-  <p id="placement">Đặt iPhone ngang tai ở vị trí bạn ngồi nghe. Giữ yên máy, không che micro và không nói chuyện trong khi đo.</p>
-  <div id="speakers" class="speakers" aria-label="Cặp loa đang đo"></div>
 
-  <section>
-    <strong id="state" aria-live="polite">Đang nối với PC…</strong>
-    <fieldset disabled>
-      <label class="action" id="btn-video">Quay có tiếng (20 giây)
+  <div>
+    <h1 id="title">Cân loa bằng iPhone</h1>
+    <p id="placement" class="lead">Đặt điện thoại ngang tai ở chỗ bạn thường ngồi. Giữ yên và không che micro.</p>
+  </div>
+
+  <div id="speakers" class="speakers" aria-label="Cặp loa đang cân"></div>
+
+  <!-- Live HTTPS + WSS One-Scan Panel -->
+  <section id="live-panel" class="card hidden">
+    <div id="state" aria-live="polite">Đang kết nối phiên đo…</div>
+
+    <div id="meter-box" class="meter-wrap hidden">
+      <div class="meter-track"><div id="meter-fill" class="meter-fill"></div></div>
+      <div class="meter-meta">
+        <span id="meter-label">Mức micro thực</span>
+        <span id="meter-db">—</span>
+      </div>
+    </div>
+
+    <div id="progress-box" class="progress-wrap hidden">
+      <div class="progress-track"><div id="progress-fill" class="progress-fill"></div></div>
+      <div class="meter-meta">
+        <span id="phase-label">Chuẩn bị…</span>
+        <span id="phase-eta"></span>
+      </div>
+    </div>
+
+    <div id="result-box" class="result-grid hidden"></div>
+
+    <button id="btn-start-live" type="button" class="btn primary">Bắt đầu cân loa</button>
+    <button id="btn-stop-live" type="button" class="btn danger hidden">Dừng</button>
+
+    <div id="info" role="status">Chạm “Bắt đầu cân loa” để cấp quyền micro một lần rồi đặt điện thoại xuống.</div>
+  </section>
+
+  <!-- HTTP LAN Fallback Panel ("Chế độ nhập bản thu") -->
+  <section id="file-panel" class="card hidden">
+    <strong id="file-state" aria-live="polite">Đang nối với PC…</strong>
+    <fieldset id="file-fields" disabled>
+      <label class="action primary" id="btn-video">Quay có tiếng (20 giây)
         <input type="file" accept="video/*" capture="environment">
       </label>
       <label class="action secondary" id="btn-audio">Chọn tệp Ghi âm (M4A / WAV)
         <input type="file" accept="audio/*,.m4a,.wav,.mp3">
       </label>
     </fieldset>
-    <div id="info" role="status">Chờ PC bấm “Phát nhịp đo”.</div>
+    <div id="file-info" role="status">Chờ PC bấm “Phát nhịp đo”.</div>
   </section>
 
-  <div class="hint">
-    <strong>Nếu Safari không đọc được video:</strong> Mở ứng dụng <em>Ghi âm</em> trên iPhone, thu đúng thời lượng khi hai loa phát nhịp thử, bấm <em>Chia sẻ → Lưu vào Tệp</em> rồi quay lại đây chọn tệp vừa lưu.
+  <div id="file-hint" class="hint hidden">
+    <strong>Chế độ nhập bản thu (Wi-Fi nội bộ HTTP):</strong> Safari yêu cầu HTTPS để mở micro trực tiếp. Hãy mở ứng dụng <em>Ghi âm</em> trên iPhone, thu đúng thời lượng khi hai loa phát nhịp thử, bấm <em>Chia sẻ → Lưu vào Tệp</em> rồi chọn tệp ở trên.
   </div>
 
   <small id="privacy">
-    Phân tích thực hiện ngay trên iPhone (ưu tiên Web Worker). Chỉ gửi đặc trưng số đo qua Wi-Fi nội bộ — không gửi video, giọng nói hay tên tệp. Phiên tự đóng sau khi hết hạn.
+    Phân tích diễn ra ngay trên iPhone. Không bao giờ gửi bản ghi âm, giọng nói, video hay khóa API lên mạng. Micro tự tắt ngay khi hoàn tất hoặc khi bạn bấm Dừng.
   </small>
 </main>
 <script src="phone-signal.js"></script>
