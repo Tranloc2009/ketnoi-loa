@@ -16,6 +16,8 @@ jobs:
           node-version: '22'
       - run: npm install --no-audit --no-fund
       - run: node scripts/check-phone.mjs
+      - run: node --test relay/test/relay.test.mjs
+      - run: node scripts/test-relay-live.mjs
       - run: npm run lint
       - run: npm test
       - run: npm run build

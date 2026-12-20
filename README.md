@@ -1,38 +1,41 @@
-# SYNCBEAT 3D v3.0 — Hướng dẫn sử dụng (Windows + iPhone)
+# SYNCBEAT 3D v3.1 — Quét một lần, tự cân loa, AI hướng dẫn đặt loa
 
-Ứng dụng Windows Desktop phát nhạc đồng thời ra nhiều loa Bluetooth khác hãng (ví dụ **Sony SRS-XP500** 48 kHz và **Bose Flex SE SoundLink** 44.1 kHz) qua **WASAPI**, kết hợp cân phòng âm học bằng **iPhone** qua mạng Wi-Fi riêng (không cần cài app iOS, không cần API key, xử lý offline).
+Ứng dụng Windows Desktop phát nhạc đồng thời ra nhiều loa Bluetooth khác hãng (**Sony SRS-XP500** 48 kHz và **Bose SoundLink Flex SE** 44.1 kHz) qua **WASAPI**, kết hợp **Quét QR một lần mở micro trực tiếp trên iPhone (HTTPS + WSS)**, tự cân loa & tự đo kiểm chứng, **AI CKEY (Windows DPAPI)** tư vấn vị trí đặt loa trong **Phòng 3D cắt lớp tương tác**, và sân khấu 3D PBR dựng trực tiếp từ **Blender 5.3**.
 
-## Tính năng chính v3.0
-- **Windows Native WASAPI Fan-Out**: một timeline Master 48 kHz chung, mỗi loa có resampler, vòng bù trôi (`BufferClockController`), EQ và bộ đệm độc lập.
-- **Cân phòng bằng iPhone (`syncbeat-plan-v3`)**:
-  - **Đo nhanh (Tại chỗ ngồi)** hoặc **Cân phòng 3–5 điểm** (giữa, trái, phải 30–50 cm).
-  - **Kiểm tra nhanh (Giữ EQ)** khi Bluetooth kết nối lại bị đổi độ trễ.
-  - **Nhập bản thu trên PC** khi Wi-Fi khách / client isolation chặn kết nối LAN.
-- **4 lớp DSP độc lập có bypass & hoàn tác** (không ghi đè EQ 24-band thủ công của bạn):
-  1. **Khớp nhịp**: đo hai chirp 800–3000 Hz, bù loa đến sớm theo đúng `endpointId`.
-  2. **Cân âm lượng**: đo A–B–B–A vùng 400–2500 Hz, chỉ giảm loa lớn (tối đa −9 dB), cảnh báo AGC.
-  3. **Bass Sony**: mặc định giữ mid/treble hai loa, giảm nhẹ low-shelf trên Bose (`80–160 Hz`), tự trả Bose về toàn dải nếu Sony rớt kết nối.
-  4. **Cân phòng**: cắt tối đa 4 đỉnh trầm chung (50–300/500 Hz), không nâng hố sâu.
-- **Bảo toàn toàn bộ tính năng v2.3.0**: Cân loa A/B bằng tai, Parametric EQ Pro 24-band, FLAC/WAV/MP3 Library, YouTube Tab Capture, 3D Audio Stage (mô hình thùng đứng Sony & loa ngang Bose), CKEY AI tùy chọn.
+## Tính năng mới trong v3.1.0
+- **Quét một lần · Không bấm tiếp (`OneScanCalibrationModal`)**:
+  - Bấm một nút duy nhất **“Cân loa bằng iPhone”** → quét QR một lần → chạm **“Bắt đầu cân loa”** trên iPhone (cấp quyền micro) → đặt điện thoại xuống.
+  - Ứng dụng tự đếm ngược 3 giây → **Lượt 1 đo gốc (`filterMode: baseline`, bypass các lớp tự động v3)** → tự tính delay, cân mức, Sony giữ bass, Auto EQ & Room Correction → áp tạm cấu hình → **Lượt 2 đo kiểm chứng (`filterMode: verify`, đi qua toàn bộ lớp DSP mới)** trên chính phiên micro đang mở → tự so sánh & chọn cấu hình tốt nhất (hoặc tự hoàn tác nếu clipping/kém đi) → tự tắt mọi `MediaStreamTrack` micro → lưu kèm snapshot hoàn tác 1 chạm → trở về màn hình nhạc (giữ vị trí FLAC hoặc hiện nút **“Chia sẻ lại tab”** cho YouTube).
+- **Relay HTTPS + WSS độc lập (`relay/`)**:
+  - Cung cấp origin HTTPS hợp lệ để Safari iPhone mở `getUserMedia` + `AudioWorklet` trực tiếp, trong khi WASAPI vẫn khóa chặt tại loopback Windows `127.0.0.1:48731`.
+  - Chỉ truyền trạng thái và đặc trưng đo gọn (`<= 6 KB`); chặn tuyệt đối khung nhị phân PCM, video, giọng nói hay khóa API.
+  - Khi chưa triển khai HTTPS Relay công khai hoặc mất Internet, tự chuyển sang **“Chế độ nhập bản thu (LAN HTTP)”** rõ ràng (không giả mạo micro trực tiếp).
+- **CKEY AI tích hợp sẵn · Thiết lập một lần (Windows DPAPI)**:
+  - Endpoint cố định `https://api.xah.io/v1` (chặn redirect mang credential), khóa API mã hóa cục bộ bằng **Windows DPAPI (`CurrentUser`)** tại `%LOCALAPPDATA%\SYNCBEAT3D\ckey.dpapi` (hoặc đọc biến môi trường `SYNCBEAT_CKEY_API_KEY`). Không bao giờ lưu khóa trong trình duyệt, `localStorage`, bundle, log, EXE hay gửi lên iPhone.
+  - Gợi ý bố trí loa theo schema JSON nghiêm ngặt (`keep` / `try_move` / `try_rotate` / `ask_layout` / `remeasure`) + tư vấn cục bộ offline khi AI không khả dụng + tùy chọn gửi ảnh phòng đã xóa EXIF nếu model được xác nhận hỗ trợ vision.
+- **Đồ họa 3D Studio & Phòng 3D tương tác (Blender 5.3 + Three.js)**:
+  - Mô hình PBR dựng đúng kích thước thực bằng **Blender 5.3** (`scripts/build_speaker_glbs.py`): **Sony SRS-XP500** (`275 × 572 × 295 mm`, tay xách khoét rỗng thật, đèn hốc vàng ấm, lưới dập lỗ normal/roughness map) và **Bose SoundLink Flex SE** (`201,4 × 90,4 × 52,3 mm`, viền silicone bo cong, lưới thép mịn, quai vải 3D).
+  - Sân khấu tối giản `#101216` / `#1A1E24` / `#F5F2EB` / `#FFB55C`, ống kính 30° ít méo, lam gỗ óc chó hai bên, bệ đen viền đồng, sóng âm hổ phách thực trên tường sau, nhãn chiếu 3D kèm leader line chỉnh âm lượng trực tiếp từng loa.
+  - **Phòng 3D cắt lớp (`Bố trí 3D`)**: kéo thả Sony, Bose, ghế nghe trong cả **Góc nhìn 3D** và **Mặt bằng**, dùng chung vector dịch chuyển & mũi tên vị trí thử (chỉ vẽ khi có kích thước phòng; ghi rõ *“Phòng minh họa”* khi chưa nhập kích thước).
+  - Chế độ **“Xem trước 3D (Sony & Bose)”** tách bạch rõ ràng khi chưa kết nối loa vật lý.
+- **Bảo toàn 100% tính năng v2.3 & v3.0**: Windows WASAPI Fan-Out đa sample rate (48 kHz + 44.1 kHz), Continuous Drift Correction, YouTube Tab Capture, FLAC/WAV/MP3 Library, Parametric EQ Pro 24-band, Cân loa A/B bằng tai, chuyển nhanh 3 chất âm (**Tự nhiên / Bass sâu / Rõ lời**).
 
-## Hướng dẫn nhanh cho Lộc
-1. Tải artifact ZIP **`SYNCBEAT-3D-Windows-v3.0.0`** từ GitHub Actions (branch `preview/antigravity-phonesync`).
-2. Giải nén **toàn bộ** thư mục, thoát bản SYNCBEAT cũ ở khay hệ thống (nếu có).
-3. Nhấp đúp **`SYNCBEAT-3D-Test.exe`** (bản chưa ký số — Windows SmartScreen có thể yêu cầu xác nhận).
-4. Bật và kết nối Bluetooth **Sony SRS-XP500** và **Bose Flex SE SoundLink** trong Windows, sau đó thêm cả hai trong SYNCBEAT.
-5. Bấm **“Cân phòng bằng iPhone”** (hoặc **“QR cân phòng”** trên cửa sổ nhỏ):
-   - Giảm nhỏ âm lượng vật lý trước khi đo.
-   - Quét QR bằng Camera iPhone (cùng Wi-Fi riêng).
-   - Chọn **Đo nhanh** hoặc **Cân phòng 3 điểm**, bấm **Phát nhịp đo**, thu trọn **20 giây** (hoặc 9 giây với Kiểm tra nhanh).
-   - Xem 4 thẻ kết quả & biểu đồ **Đã đo / Dự kiến**, bấm **Nghe A/B** rồi **Giữ cấu hình**.
-6. Chọn **YouTube** (bấm *Chia sẻ tab*, tích *Chia sẻ âm thanh thẻ*) hoặc **FLAC Library** (kéo thả file FLAC/WAV/MP3) để nghe nhạc với cấu hình phòng đã lưu.
+## Hướng dẫn nhanh
+1. Giải nén **toàn bộ** gói **`SYNCBEAT-3D-Windows-3.1.0.zip`** ra một thư mục bình thường (thoát bản SYNCBEAT cũ ở khay hệ thống nếu có).
+2. Nhấp đúp **`SYNCBEAT-3D-Test.exe`** (bản build chưa ký số — SmartScreen có thể hỏi xác nhận).
+3. Kết nối Bluetooth **Sony SRS-XP500** và **Bose SoundLink Flex SE** trên Windows, rồi thêm cả hai trong SYNCBEAT.
+4. *(Tùy chọn một lần)* Vào **Cài đặt → AI & Kết nối**:
+   - **CKEY AI**: nhập API key một lần → **Kiểm tra & Lưu** (mã hóa bằng Windows DPAPI), chọn model và tùy chọn tự tư vấn.
+   - **iPhone HTTPS Relay**: nhập URL HTTPS sau khi deploy thư mục `relay/` (xem [relay/README.md](relay/README.md), ví dụ `cd relay && npm run deploy` lên Cloudflare Workers + Durable Objects). Nếu chưa có HTTPS Relay công khai, app sẽ tự dùng **Chế độ nhập bản thu (LAN HTTP)**.
+5. Bấm **“Cân loa bằng iPhone”**, quét QR một lần, chạm **“Bắt đầu cân loa”** và đặt máy xuống.
+6. Xem kết quả **“Đã cân tại chỗ ngồi”**, gợi ý trong **Phòng 3D**, chọn nhanh **Tự nhiên / Bass sâu / Rõ lời** rồi bấm **“Xong — Về nghe nhạc”**.
 
-## Khôi phục về v2.3.0 (Rollback)
-- Mốc baseline v2.3.0 đã kiểm tra: commit `97c7a6a5f26cce19d78530c5093630af68909862` trên nhánh `preview/antigravity-phonesync`.
-- Khóa lưu trữ cũ `syncbeat:ear:v1:*` luôn được tự động sao lưu sang `syncbeat:ear:v1:backup:*` trước khi migration, không bị xóa.
-- Để quay về tạm thời: `git checkout 97c7a6a5f26cce19d78530c5093630af68909862` (tạo nhánh riêng, không force-push `main`).
+## Khôi phục phiên bản trước (Rollback)
+- Khôi phục cấu hình âm thanh 1 chạm ngay trong ứng dụng: nút **Hoàn tác** trên màn hình kết quả hoặc thanh trạng thái (tự giữ bản trước ngay cả sau khi khởi động lại).
+- Quay về mốc v3.0.0 ổn định: commit `4766123fa153ed7ccae07cba2241f49e3fb6b8ca` trên `preview/antigravity-phonesync`.
+- Quay về mốc v2.3.0 baseline: commit `97c7a6a5f26cce19d78530c5093630af68909862` (khóa `syncbeat:ear:v1:*` luôn được sao lưu sang `syncbeat:ear:v1:backup:*`).
 
 ## Tài liệu kỹ thuật
-- [docs/V3-AUDIT.md](docs/V3-AUDIT.md) — audit baseline v2.3.0 và các lỗi thực tế đã sửa.
-- [docs/V3-DSP.md](docs/V3-DSP.md) — kiến trúc chuỗi DSP, công thức và giới hạn an toàn.
-- [docs/V3-QA.md](docs/V3-QA.md) — ma trận kiểm thử trung thực (mô phỏng vs phần cứng thật).
+- [docs/V3.1-AUDIT.md](docs/V3.1-AUDIT.md) — audit kiến trúc v3.0 → v3.1.
+- [docs/V3.1-QA.md](docs/V3.1-QA.md) — ma trận nghiệm thu trung thực, ảnh đối chiếu và checklist vật lý 5 phút.
+- [relay/README.md](relay/README.md) — hướng dẫn chạy local, kiểm thử và deploy HTTPS/WSS Relay.
