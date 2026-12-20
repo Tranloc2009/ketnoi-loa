@@ -56,6 +56,7 @@ async def main():
   packets = []
   ws_count = []
   v3_state = {'revision': 0}
+  shutting_down = {'flag': False}
   ckey_state = {
     'configured': True,
     'source': 'dpapi',
@@ -148,7 +149,13 @@ async def main():
       event = web.StreamResponse(headers={**headers, 'Content-Type': 'text/event-stream'})
       await event.prepare(req)
       await event.write(b': connected\n\n')
-      await asyncio.sleep(90)
+      try:
+        for _ in range(120):
+          if shutting_down['flag']:
+            break
+          await asyncio.sleep(0.5)
+      except asyncio.CancelledError:
+        pass
       return event
     if path.endswith('bootstrap'):
       data['token'] = 'mock-session-token-1234'
@@ -242,7 +249,7 @@ async def main():
       context = await b.new_context(viewport=dict(width=1280, height=720))
       p = await context.new_page()
       p.on('pageerror', lambda e: print('PAGEERROR:', e))
-      p.set_default_timeout(15000)
+      p.set_default_timeout(25000)
 
       sp = [
         dict(
@@ -258,6 +265,7 @@ async def main():
         'if(!localStorage.syncbeat_3d_state_v1)localStorage.syncbeat_3d_state_v1=' + json.dumps(json.dumps(dict(speakers=sp))) + ';'
       )
       await p.goto(f'http://127.0.0.1:{UI_PORT}/?native=1')
+      await p.locator('[data-native-connected="1"]').wait_for(timeout=20000)
       await p.get_by_test_id('primary-calibrate-btn').wait_for(timeout=15000)
       await p.wait_for_timeout(900)
       await p.screenshot(path='docs/screenshots/desktop-1280x720.png')
@@ -310,7 +318,11 @@ async def main():
       p.on('response', on_response)
 
       await p.get_by_test_id('primary-calibrate-btn').click()
-      await p.get_by_test_id('onescan-qr-box').wait_for(timeout=10000)
+      await p.get_by_test_id('onescan-qr-box').wait_for(timeout=15000)
+      for _ in range(30):
+        if captured_session.get('sessionId'):
+          break
+        await p.wait_for_timeout(100)
       await p.wait_for_timeout(350)
       await p.screenshot(path='docs/screenshots/v31-pairing-qr.png')
       assert captured_session.get('sessionId'), 'Relay session was not created'
@@ -422,7 +434,11 @@ async def main():
       # 6. Error state screenshot (MIC_DENIED)
       captured_session.clear()
       await p.get_by_test_id('primary-calibrate-btn').click()
-      await p.get_by_test_id('onescan-qr-box').wait_for(timeout=8000)
+      await p.get_by_test_id('onescan-qr-box').wait_for(timeout=15000)
+      for _ in range(30):
+        if captured_session.get('sessionId'):
+          break
+        await p.wait_for_timeout(100)
       sid2 = captured_session['sessionId']
       sec2 = captured_session['phoneUrl'].split('#s=')[1]
       async with aiohttp.ClientSession() as ws_http:
@@ -482,6 +498,7 @@ async def main():
       await b.close()
       print('ALL EDGE V3.1 E2E & SCREENSHOTS PASSED!', flush=True)
   finally:
+    shutting_down['flag'] = True
     relay_proc.terminate()
     try:
       relay_proc.wait(timeout=3)

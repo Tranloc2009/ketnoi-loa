@@ -130,6 +130,21 @@ function makeSunsetArtTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function detectSoftwareGl(): boolean {
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param) ?? '');
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return true;
+  }
+}
+
 export function RoomDesigner3D({
   layout,
   onLayoutChange,
@@ -160,18 +175,19 @@ export function RoomDesigner3D({
     const toNormX = (wx: number) => Math.max(0.06, Math.min(0.94, wx / (roomW - 0.36) + 0.5));
     const toNormY = (wz: number) => Math.max(0.06, Math.min(0.94, wz / (roomD - 0.36) + 0.5));
 
+    const isSoftwareGl = detectSoftwareGl();
     let renderer: THREE.WebGLRenderer;
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+      renderer = new THREE.WebGLRenderer({ antialias: !isSoftwareGl, powerPreference: 'high-performance' });
     } catch {
       return;
     }
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
-    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
 
     let w = container.clientWidth || 760;
     let h = container.clientHeight || 480;
@@ -215,7 +231,7 @@ export function RoomDesigner3D({
 
     const sunLight = new THREE.DirectionalLight(0xffd7a4, 2.55);
     sunLight.position.set(-4.6, 3.8, 1.4);
-    sunLight.castShadow = true;
+    sunLight.castShadow = !isSoftwareGl;
     sunLight.shadow.mapSize.set(1024, 1024);
     sunLight.shadow.camera.left = -3.8;
     sunLight.shadow.camera.right = 3.8;
@@ -585,6 +601,10 @@ export function RoomDesigner3D({
 
     const tick = () => {
       if (disposed) return;
+      if (document.hidden) {
+        frameId = window.setTimeout(tick, 350);
+        return;
+      }
       const cur = propsRef.current;
 
       if (cur.viewMode !== lastAppliedMode) {
@@ -673,7 +693,11 @@ export function RoomDesigner3D({
         setTags(nextTags);
       }
 
-      frameId = requestAnimationFrame(tick);
+      if (isSoftwareGl) {
+        frameId = window.setTimeout(tick, 120);
+      } else {
+        frameId = requestAnimationFrame(tick);
+      }
     };
 
     tick();
@@ -681,6 +705,7 @@ export function RoomDesigner3D({
     return () => {
       disposed = true;
       cancelAnimationFrame(frameId);
+      clearTimeout(frameId);
       window.removeEventListener('resize', onResize);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);

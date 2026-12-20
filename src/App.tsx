@@ -1720,6 +1720,7 @@ export default function App() {
       data-state={isPlaying || captureState.active ? 'playing' : 'idle'}
       data-speaker-count={speakers.length}
       data-source-mode={sourceMode}
+      data-native-connected={nativeStatus.connected ? '1' : '0'}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
@@ -1757,7 +1758,7 @@ export default function App() {
           graphicsQuality={graphicsQuality}
           isPlaying={isPlaying || captureState.active}
           ecoPaused={ecoPaused}
-          measuringPaused={measuringPaused}
+          measuringPaused={measuringPaused || roomCalOpen}
           sampleAudio={sampleAudio}
           onSelectSpeaker={setSelectedSpeakerId}
           onUpdateSpeakerVolume={(sid, vol, mutedFlag) =>
