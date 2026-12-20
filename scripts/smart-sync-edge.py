@@ -251,7 +251,8 @@ async def main():
     print('PASS v3 QR room calibration, 4 summary cards, response chart, and persisted v3 profile', flush=True)
 
     # Phone mobile screenshots & real WAV decode on phone.html
-    phone = await context.new_page(viewport=dict(width=390, height=844))
+    phone = await context.new_page()
+    await phone.set_viewport_size(dict(width=390, height=844))
     await phone.route('**/state', lambda r: r.fulfill(json={'round': 1, 'done': False, 'mode': 'v3-room', 'positionIndex': 0, 'totalPositions': 3, 'speakerA': 'Sony SRS-XP500', 'speakerB': 'Bose Flex SE', 'recordSec': 20}))
     readings = []
     async def record(route):

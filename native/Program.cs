@@ -242,41 +242,7 @@ public static class Program
                 return;
             }
 
-            if (path == "/api/calibration/snapshot")
-        {
-            var snap = coordinator.CaptureCalibrationSnapshot();
-            await WriteJsonAsync(res, 200, new { ok = true, snapshot = snap }, ct);
-            return;
-        }
-
-        if (path == "/api/calibration/restore")
-        {
-            bool restored = coordinator.RestoreCalibrationSnapshot();
-            await WriteJsonAsync(res, 200, new { ok = restored }, ct);
-            return;
-        }
-
-        if (path == "/api/dsp/v3")
-        {
-            var req = JsonSerializer.Deserialize<ApplyV3DspRequest>(body, JsonOptions);
-            if (req == null)
-            {
-                await WriteJsonAsync(res, 400, new { error = "Invalid DSP v3 payload", code = "INVALID_INPUT" }, ct);
-                return;
-            }
-            var snapshot = coordinator.ApplyV3Dsp(req.Master ?? new MasterV3LayerDto(), req.Speakers);
-            await WriteJsonAsync(res, 200, new { ok = true, snapshot }, ct);
-            return;
-        }
-
-        if (path == "/api/dsp/v3/reset")
-        {
-            coordinator.ResetV3Dsp();
-            await WriteJsonAsync(res, 200, new { ok = true, snapshot = coordinator.FanOut.CaptureV3Snapshot() }, ct);
-            return;
-        }
-
-        await WriteJsonAsync(res, 404, new { error = "Endpoint not found", code = "NOT_FOUND" }, ct);
+            await WriteJsonAsync(res, 404, new { error = "Endpoint not found", code = "NOT_FOUND" }, ct);
         }
         catch (JsonException)
         {
