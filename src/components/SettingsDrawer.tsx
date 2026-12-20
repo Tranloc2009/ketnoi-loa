@@ -433,9 +433,19 @@ export function SettingsDrawer({
                     : ''}
                 </p>
                 {nativeDiagnostics && (
-                  <p className="text-[11px] font-mono tabular-nums text-[#8C929E]">
-                    Master frames: {nativeDiagnostics.masterFrames} · RMS: {nativeDiagnostics.masterRms.toFixed(3)} · Nhánh WASAPI: {nativeDiagnostics.attachedBranchCount}
-                  </p>
+                  <div className="space-y-1 text-[11px] font-mono tabular-nums text-[#8C929E]">
+                    <p>
+                      Master frames: {nativeDiagnostics.masterFrames} · RMS: {nativeDiagnostics.masterRms.toFixed(3)} · Nhánh WASAPI: {nativeDiagnostics.attachedBranchCount}
+                    </p>
+                    <p>
+                      DSP v3 Rev #{nativeDiagnostics.v3Revision ?? 0} · Room EQ: {nativeDiagnostics.activeRoomEqBands ?? 0} dải · Bass fallback: {nativeDiagnostics.bassFallbackActive ? 'BẬT' : 'Tắt'} · Limiter hits: {nativeDiagnostics.masterLimiterHitCount ?? 0}
+                    </p>
+                    {nativeDiagnostics.branches.map((b) => (
+                      <p key={b.endpointId} className="text-[10px] text-[#7D8696] truncate">
+                        {b.friendlyName}: {b.sampleRateHz} Hz · đệm {b.bufferFillMs} ms · trễ bù {b.appliedDelayMs} ms · trim {b.trimDb ?? 0} dB · bass {b.bassRole ?? 'full-range'} · drift {b.driftPpm} ppm · peak {b.samplePeakDbfs ?? -120} dBFS
+                      </p>
+                    ))}
+                  </div>
                 )}
               </div>
 

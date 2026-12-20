@@ -137,7 +137,133 @@ export function buildSpeakerRig(
   let pedestalRadius = 0.82;
   const pedestalHeight = 0.24;
 
-  if (shapeId === 'jbl-cylindrical') {
+  if (shapeId === 'sony-tower') {
+    accentHex = 0x5cc8e0;
+    pedestalRadius = 0.82;
+
+    const cabinetMat = new THREE.MeshStandardMaterial({
+      color: 0x16191f,
+      roughness: 0.65,
+      metalness: 0.16,
+    });
+    const cabinet = new THREE.Mesh(createRoundedBoxGeometry(0.76, 1.52, 0.58, 0.065), cabinetMat);
+    cabinet.position.set(0, 0.78, 0);
+    cabinet.castShadow = true;
+    cabinet.receiveShadow = true;
+    modelGroup.add(cabinet);
+    bodyMaterials.push(cabinetMat);
+
+    const grilleMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: textures.fabricAlbedo,
+      bumpMap: textures.fabricBump,
+      bumpScale: 0.02,
+      roughness: 0.5,
+      metalness: 0.45,
+    });
+    const grille = new THREE.Mesh(new THREE.BoxGeometry(0.64, 1.32, 0.03), grilleMat);
+    grille.position.set(0, 0.78, 0.31);
+    modelGroup.add(grille);
+
+    const ledMat = new THREE.MeshStandardMaterial({
+      color: accentHex,
+      emissive: new THREE.Color(accentHex),
+      emissiveIntensity: 0.45,
+      roughness: 0.25,
+      metalness: 0.2,
+    });
+    ledMaterials.push(ledMat);
+
+    // Dual subtle vertical edge light bars (XP500 style)
+    for (const side of [-1, 1]) {
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.96, 0.02), ledMat);
+      strip.position.set(side * 0.34, 0.78, 0.32);
+      modelGroup.add(strip);
+    }
+
+    const coneMat = new THREE.MeshStandardMaterial({
+      color: 0x111418,
+      roughness: 0.36,
+      metalness: 0.32,
+    });
+    for (const cy of [0.5, 1.02]) {
+      const trim = new THREE.Mesh(
+        new THREE.TorusGeometry(0.22, 0.016, 10, 32),
+        new THREE.MeshStandardMaterial({ color: 0x3a4350, roughness: 0.32, metalness: 0.8 }),
+      );
+      trim.position.set(0, cy, 0.326);
+      modelGroup.add(trim);
+
+      const cone = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.205, 0.07, 28), coneMat);
+      cone.rotation.x = Math.PI / 2;
+      cone.position.set(0, cy, 0.305);
+      modelGroup.add(cone);
+      bassCones.push(cone);
+    }
+
+    // Recessed top carry handle
+    const handle = new THREE.Mesh(
+      createRoundedBoxGeometry(0.42, 0.055, 0.14, 0.02),
+      new THREE.MeshStandardMaterial({ color: 0x262c35, roughness: 0.4, metalness: 0.72 }),
+    );
+    handle.position.set(0, 1.56, -0.06);
+    modelGroup.add(handle);
+  } else if (shapeId === 'bose-compact') {
+    accentHex = 0xd6d9df;
+    pedestalRadius = 0.72;
+
+    const shellMat = new THREE.MeshStandardMaterial({
+      color: 0x272b33,
+      roughness: 0.74,
+      metalness: 0.12,
+    });
+    const body = new THREE.Mesh(createRoundedBoxGeometry(0.98, 0.4, 0.28, 0.08), shellMat);
+    body.position.set(0, 0.24, 0);
+    body.castShadow = true;
+    body.receiveShadow = true;
+    modelGroup.add(body);
+    bodyMaterials.push(shellMat);
+
+    // Powder-coated perforated front metal grille
+    const grilleMat = new THREE.MeshStandardMaterial({
+      color: 0xd0d4dc,
+      map: textures.fabricAlbedo,
+      bumpMap: textures.fabricBump,
+      bumpScale: 0.014,
+      roughness: 0.38,
+      metalness: 0.72,
+    });
+    const grille = new THREE.Mesh(createRoundedBoxGeometry(0.88, 0.3, 0.03, 0.05), grilleMat);
+    grille.position.set(0, 0.24, 0.158);
+    modelGroup.add(grille);
+
+    const ledMat = new THREE.MeshStandardMaterial({
+      color: 0xf4f4f6,
+      emissive: new THREE.Color(0xe89a3c),
+      emissiveIntensity: 0.25,
+      roughness: 0.3,
+      metalness: 0.2,
+    });
+    ledMaterials.push(ledMat);
+
+    // Small center indicator LED + subtle passive diaphragm proxy
+    const dot = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.016, 0.016), ledMat);
+    dot.position.set(0, 0.455, 0.04);
+    modelGroup.add(dot);
+    const centerBar = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.045, 0.022), shellMat);
+    centerBar.position.set(0, 0.24, 0.175);
+    modelGroup.add(centerBar);
+    bassCones.push(centerBar);
+
+    // Side utility fabric strap loop
+    const loop = new THREE.Mesh(
+      new THREE.TorusGeometry(0.06, 0.012, 8, 20),
+      new THREE.MeshStandardMaterial({ color: 0x3a3f4a, roughness: 0.85, metalness: 0.08 }),
+    );
+    loop.position.set(0.54, 0.26, 0);
+    loop.rotation.y = Math.PI / 2;
+    modelGroup.add(loop);
+  } else if (shapeId === 'jbl-cylindrical') {
     accentHex = 0xf06a35;
     pedestalRadius = 0.84;
 
@@ -609,7 +735,7 @@ export function buildSpeakerRig(
   root.add(modelGroup);
 
   // Invisible simplified proxy collider on layer 1 for fast raycasting
-  const boxHeight = shapeId === 'jbl-partybox' ? 1.85 : shapeId === 'studio-monitor' || shapeId === 'harman-dome' ? 1.48 : 1.15;
+  const boxHeight = shapeId === 'jbl-partybox' || shapeId === 'sony-tower' ? 1.85 : shapeId === 'bose-compact' ? 0.92 : shapeId === 'studio-monitor' || shapeId === 'harman-dome' ? 1.48 : 1.15;
   const hitProxy = new THREE.Mesh(
     new THREE.BoxGeometry(1.38, boxHeight, 1.1),
     new THREE.MeshBasicMaterial({ visible: false }),

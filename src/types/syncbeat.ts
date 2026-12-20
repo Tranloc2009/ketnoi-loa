@@ -28,6 +28,8 @@ export type AcousticVerificationStatus = 'UNKNOWN' | 'VERIFIED' | 'UNAVAILABLE';
 export type ChannelRole = 'stereo' | 'left' | 'right';
 
 export type SpeakerShapeId =
+  | 'sony-tower'
+  | 'bose-compact'
   | 'jbl-cylindrical'
   | 'jbl-partybox'
   | 'marshall-amp'

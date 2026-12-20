@@ -2,6 +2,26 @@ import type { SpeakerAssetMeta, SpeakerShapeId } from '../types/syncbeat';
 
 export const SPEAKER_ASSETS: SpeakerAssetMeta[] = [
   {
+    assetId: 'sony-tower',
+    brand: 'Sony',
+    label: 'Sony Tower (SRS-XP500 / XP700 / XV)',
+    model: 'SRS-XP500',
+    nameAliases: ['xp500', 'xp700', 'xv500', 'xv800', 'xv900', 'ult tower', 'srs-xp', 'srs-xv'],
+    dimensions: { width: 0.84, height: 1.56, depth: 0.68 },
+    accentColor: '#5CC8E0',
+    description: 'Thùng loa đứng hai woofer lớn với dải đèn viền phản ứng theo tín hiệu thật.',
+  },
+  {
+    assetId: 'bose-compact',
+    brand: 'Bose',
+    label: 'Bose Compact (SoundLink Flex / Mini)',
+    model: 'SoundLink Flex SE',
+    nameAliases: ['bose', 'soundlink', 'flex se', 'flex', 'revolve', 'soundlink mini'],
+    dimensions: { width: 1.06, height: 0.44, depth: 0.34 },
+    accentColor: '#9CA3AF',
+    description: 'Loa ngang nhỏ gọn mặt lưới kim loại bo viền silicone chống va đập.',
+  },
+  {
     assetId: 'jbl-cylindrical',
     brand: 'JBL',
     label: 'JBL Portable (Charge / Flip / Xtreme)',
@@ -56,7 +76,7 @@ export const SPEAKER_ASSETS: SpeakerAssetMeta[] = [
     brand: 'Studio Hi-Fi',
     label: 'Loa Bookshelf / Phổ thông',
     model: 'Reference Monitor',
-    nameAliases: ['bose', 'soundlink', 'soundcore', 'edifier', 'xiaomi', 'creative', 'logitech', 'realtek', 'speaker', 'hdmi', 'usb', 'dac'],
+    nameAliases: ['soundcore', 'edifier', 'xiaomi', 'creative', 'logitech', 'realtek', 'speaker', 'hdmi', 'usb', 'dac'],
     dimensions: { width: 0.82, height: 1.22, depth: 0.72 },
     accentColor: '#E89A3C',
     description: 'Thùng loa kiểm âm gỗ óc chó & nhôm phay, phù hợp mọi thiết bị.',
@@ -65,6 +85,15 @@ export const SPEAKER_ASSETS: SpeakerAssetMeta[] = [
 
 export function matchSpeakerAsset(deviceLabel: string): SpeakerAssetMeta {
   const normalized = deviceLabel.toLowerCase();
+  // Match Sony vertical tower & Bose compact horizontal shapes first for accurate 3D stage representation.
+  const sonyTower = SPEAKER_ASSETS.find((a) => a.assetId === 'sony-tower')!;
+  if (sonyTower.nameAliases.some((alias) => normalized.includes(alias))) {
+    return sonyTower;
+  }
+  const boseCompact = SPEAKER_ASSETS.find((a) => a.assetId === 'bose-compact')!;
+  if (boseCompact.nameAliases.some((alias) => normalized.includes(alias))) {
+    return boseCompact;
+  }
   // Check PartyBox before generic JBL so PartyBox gets tower geometry
   const partyBox = SPEAKER_ASSETS.find((a) => a.assetId === 'jbl-partybox')!;
   if (partyBox.nameAliases.some((alias) => normalized.includes(alias))) {
@@ -72,7 +101,12 @@ export function matchSpeakerAsset(deviceLabel: string): SpeakerAssetMeta {
   }
 
   for (const asset of SPEAKER_ASSETS) {
-    if (asset.assetId === 'studio-monitor' || asset.assetId === 'jbl-partybox') continue;
+    if (
+      asset.assetId === 'studio-monitor' ||
+      asset.assetId === 'jbl-partybox' ||
+      asset.assetId === 'sony-tower' ||
+      asset.assetId === 'bose-compact'
+    ) continue;
     if (asset.nameAliases.some((alias) => normalized.includes(alias))) {
       return asset;
     }

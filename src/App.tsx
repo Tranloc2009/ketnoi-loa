@@ -73,6 +73,7 @@ import {
 import { SyncBeatWebAudioEngine } from './audio/webAudioEngine';
 import {
   DEFAULT_NATIVE_LOOPBACK_URL,
+  applyNativeV3Dsp,
   attachNativeOutput,
   controlNativePlayback,
   deriveTruthfulSpeakerStatus,
@@ -89,6 +90,14 @@ import {
   subscribeNativeDiagnostics,
   updateNativeOutput,
 } from './audio/nativeBridge';
+import {
+  buildNativeV3DspPayload,
+  computeManualEqFingerprint,
+  loadRoomProfileOrMigrateLegacy,
+  saveRoomProfileV3,
+} from './audio/roomProfileStore';
+import type { RoomProfileV3 } from './audio/v3DspPlanner';
+import { RoomCalibrationModal } from './components/RoomCalibrationModal';
 import {
   cloneEqConfig,
   createFlatEqConfig,
@@ -300,8 +309,11 @@ export default function App() {
   // UI overlays & UX
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [addSpeakerOpen, setAddSpeakerOpen] = useState(false);
-  const [phoneFirst,setPhoneFirst]=useState(false);
+  const [phoneFirst, setPhoneFirst] = useState(false);
   const [earOpen, setEarOpen] = useState(false);
+  const [roomCalOpen, setRoomCalOpen] = useState(false);
+  const [roomCalMode, setRoomCalMode] = useState<'quick-room' | 'multi-room' | 'quick-delay'>('multi-room');
+  const [roomProfile, setRoomProfile] = useState<RoomProfileV3 | null>(null);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -1413,21 +1425,88 @@ export default function App() {
 
   const pair = speakers.filter(sp => sp.sourceNamespace === 'win' && !sp.isDemo);
   const pairKey = pair.length === 2 ? 'syncbeat:ear:v1:'+JSON.stringify(pair.map(sp=>sp.endpointId).sort()) : '';
+  const manualFingerprint = useMemo(
+    () =>
+      pair.length === 2
+        ? computeManualEqFingerprint(masterEq, resolvedSpeakerEqById[pair[0].id], resolvedSpeakerEqById[pair[1].id])
+        : computeManualEqFingerprint(masterEq),
+    [masterEq, pair, resolvedSpeakerEqById],
+  );
   const activePairKey = useRef('');
+  // Single source of truth: restore v3 Room Profile first, else safely back up & migrate v2.3 syncbeat:ear:v1.
   useEffect(() => {
-    if (!pairKey || !nativeStatus.connected) { activePairKey.current = ''; return; }
+    if (!pairKey || !nativeStatus.connected || pair.length !== 2) {
+      activePairKey.current = '';
+      if (!pairKey) setRoomProfile(null);
+      return;
+    }
     if (activePairKey.current === pairKey) return;
     activePairKey.current = pairKey;
-    try {
-      const raw = localStorage.getItem(pairKey);
-      if (!raw) return;
-      const saved = JSON.parse(raw) as Record<string, number>;
-      if (!pair.every(sp=>Number.isFinite(saved[sp.endpointId]) && saved[sp.endpointId]>=0 && saved[sp.endpointId]<=300)) return;
-      const restored = pair.map(sp=>({...sp,manualDelayMs:saved[sp.endpointId], compensationDelayMs:0, measuredLatencyMs:null}));
-      setSpeakers(prev=>prev.map(sp=>restored.find(r=>r.id===sp.id) ?? sp));
-      for (const sp of restored) void updateNativeOutput(sp,nativeStatus.url);
-    } catch { /* fall back to the regular saved speaker settings */ }
-  },[pairKey,nativeStatus.connected,nativeStatus.url]);
+    const loaded = loadRoomProfileOrMigrateLegacy({
+      endpointA: pair[0].endpointId,
+      endpointB: pair[1].endpointId,
+      currentSrA: nativeDiagnostics?.branches.find((b) => b.endpointId === pair[0].endpointId)?.sampleRateHz,
+      currentSrB: nativeDiagnostics?.branches.find((b) => b.endpointId === pair[1].endpointId)?.sampleRateHz,
+      currentManualFingerprint: manualFingerprint,
+      currentVolumes: { [pair[0].endpointId]: pair[0].volume, [pair[1].endpointId]: pair[1].volume },
+    });
+    if (loaded.profile) {
+      const p = loaded.profile;
+      setRoomProfile(p);
+      const restored = pair.map((sp) => {
+        const delayMs = sp.endpointId === p.endpointA ? p.delayAMs : p.delayBMs;
+        return { ...sp, manualDelayMs: delayMs, compensationDelayMs: 0, measuredLatencyMs: sp.endpointId === p.endpointA ? p.delayAMs : p.delayBMs };
+      });
+      setSpeakers((prev) => prev.map((sp) => restored.find((r) => r.id === sp.id) ?? sp));
+      for (const sp of restored) void updateNativeOutput(sp, nativeStatus.url);
+      void applyNativeV3Dsp(buildNativeV3DspPayload(p), nativeStatus.url);
+      if (loaded.needsRecheckReason) showToast(loaded.needsRecheckReason);
+      return;
+    }
+    if (loaded.legacyDelays) {
+      const saved = loaded.legacyDelays;
+      const restored = pair.map((sp) => ({
+        ...sp,
+        manualDelayMs: saved[sp.endpointId],
+        compensationDelayMs: 0,
+        measuredLatencyMs: null,
+      }));
+      setSpeakers((prev) => prev.map((sp) => restored.find((r) => r.id === sp.id) ?? sp));
+      for (const sp of restored) void updateNativeOutput(sp, nativeStatus.url);
+      if (loaded.migratedBackupCreated) {
+        showToast('Đã sao lưu cấu hình độ trễ v2.3 và khôi phục an toàn.');
+      }
+    }
+  }, [pairKey, nativeStatus.connected, nativeStatus.url, nativeDiagnostics, manualFingerprint, pair, showToast]);
+
+  const stopActivePlaybackForCalibration = () => {
+    if (captureState.active || isPlaying) {
+      if (captureState.active) {
+        engineRef.current?.stopBrowserCapture();
+        setCaptureState((prev) => ({ ...prev, active: false, signalDetected: false, sourceLabel: null }));
+      } else {
+        const pos = engineRef.current?.pauseBuffer();
+        if (pos !== undefined) setPositionSec(pos);
+      }
+      setIsPlaying(false);
+    }
+    engineRef.current?.disconnectNativePcm();
+  };
+
+  const openRoomCalibration = (initial: 'quick-room' | 'multi-room' | 'quick-delay' = 'multi-room') => {
+    if (!nativeStatus.connected) {
+      showToast('Chưa kết nối Windows Native Engine. Mở bản Windows v3.0 hoặc vào Cài đặt để kiểm tra.');
+      return;
+    }
+    if (pair.length !== 2 || speakers.some((sp) => !sp.isDemo && sp.sourceNamespace !== 'win')) {
+      showToast('Cần đúng 2 loa Windows (ví dụ Sony & Bose). Gỡ loa cũ và thêm lại từ danh sách Windows.');
+      return;
+    }
+    stopActivePlaybackForCalibration();
+    setRoomCalMode(initial);
+    setRoomCalOpen(true);
+  };
+
   const openEarCalibration = () => {
     if (!nativeStatus.connected) {
       showToast('Chưa kết nối Windows Native. Vào Cài đặt để kết nối lại.');
@@ -1441,17 +1520,7 @@ export default function App() {
   };
   const openSync = () => {
     if (!nativeStatus.connected || pair.length !== 2) { setSyncModalOpen(true); return; }
-    if (captureState.active || isPlaying) {
-      if (captureState.active) {
-        engineRef.current?.stopBrowserCapture();
-        setCaptureState(prev=>({...prev,active:false,signalDetected:false,sourceLabel:null}));
-      } else {
-        const pos = engineRef.current?.pauseBuffer();
-        if (pos !== undefined) setPositionSec(pos);
-      }
-      setIsPlaying(false);
-    }
-    engineRef.current?.disconnectNativePcm();
+    stopActivePlaybackForCalibration();
     setPhoneFirst(false);
     setEarOpen(true);
   };
@@ -1537,33 +1606,51 @@ export default function App() {
         />
       </div>
 
-      {/* Minimal Top Bar: Logo | Active Speaker Count | Settings */}
-      <header className="absolute top-0 left-0 right-0 z-20 flex items-center justify-between gap-4 px-5 sm:px-7 py-4 pointer-events-none">
-        <div className="pointer-events-auto">
+      {/* Studio Top Bar: SYNCBEAT 3.0 | Active Signals & Room | Primary QR CTA | Settings */}
+      <header className="absolute top-0 left-0 right-0 z-20 flex items-center justify-between gap-3 px-4 sm:px-7 py-3.5 pointer-events-none">
+        <div className="pointer-events-auto flex items-center gap-2.5 min-w-0">
           <h1
-            className={`text-lg font-bold tracking-tight whitespace-nowrap shrink-0 ${topTextClass}`}
+            className={`text-base sm:text-lg font-bold tracking-tight whitespace-nowrap shrink-0 ${topTextClass}`}
             style={{ fontFamily: 'var(--font-display)' }}
           >
-            SYNCBEAT
+            SYNCBEAT <span className="text-[#E89A3C] font-mono text-xs sm:text-sm">3.0</span>
           </h1>
+          {roomProfile && (
+            <span className="hidden md:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] bg-white/8 text-[#FFD08D] border border-white/10 truncate max-w-[160px]">
+              {roomProfile.roomName}
+            </span>
+          )}
         </div>
 
         <div
-          className={`text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 ${topMutedClass}`}
+          className={`hidden sm:block text-xs font-medium whitespace-nowrap truncate ${topMutedClass}`}
           aria-live="polite"
         >
           {statusLine} · {runtimeBackend}
         </div>
 
         <div className="pointer-events-auto flex items-center gap-2 shrink-0">
-          <button type="button" onClick={()=>{openEarCalibration();setPhoneFirst(true)}}
-            className="rounded-lg px-3 py-2 text-xs font-bold bg-[#ffb052] text-black whitespace-nowrap">QR iPhone</button>
+          {roomProfile && (
+            <button
+              type="button"
+              onClick={() => openRoomCalibration('quick-delay')}
+              className={`hidden lg:inline-flex rounded-lg px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                isLightTheme ? 'bg-black/8 hover:bg-black/14 text-[#14171D]' : 'bg-white/10 hover:bg-white/16 text-[#F4F4F6]'
+              }`}
+            >
+              Kiểm tra nhanh
+            </button>
+          )}
           <button
             type="button"
-            onClick={openEarCalibration}
-            className="rounded-lg px-3 py-2 text-xs font-bold bg-[#E89A3C] text-black whitespace-nowrap"
-          >Cân loa A/B</button>
-          <button type="button"
+            onClick={() => openRoomCalibration('multi-room')}
+            className="rounded-lg px-3 sm:px-3.5 py-2 text-xs font-bold bg-[#E89A3C] hover:bg-[#F0A94F] text-[#0D1014] whitespace-nowrap"
+          >
+            <span className="hidden md:inline">Cân phòng bằng iPhone</span>
+            <span className="md:hidden">QR cân phòng</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setSettingsOpen(true)}
             aria-label="Mở cài đặt"
             className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
@@ -1685,28 +1772,61 @@ export default function App() {
           dockCollapsed ? 'translate-y-[calc(100%-30px)]' : 'translate-y-0'
         }`}
       >
-        {/* Collapse Toggle + Quick Speaker Chips row */}
-        <div className="flex items-center justify-between gap-2 mb-1.5 px-1">
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0">
-            {speakers.map((sp) => (
-              <button
-                key={sp.id}
-                type="button"
-                onClick={() =>
-                  setSelectedSpeakerId((cur) => (cur === sp.id ? null : sp.id))
-                }
-                className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 border ${
-                  selectedSpeakerId === sp.id
-                    ? 'bg-[#E89A3C] text-[#0B0D10] border-[#E89A3C]'
-                    : isLightTheme
-                      ? 'bg-[#F8F9FB]/90 text-[#14171D] border-black/10 hover:bg-white'
-                      : 'bg-[#13161C]/90 text-[#D2D6DC] border-white/10 hover:text-white'
-                }`}
-              >
-                {(sp.customName || sp.name).replace(' (Demo)', '')}
-                {sp.muted ? ' (Tắt)' : ''}
-              </button>
-            ))}
+        {/* Collapse Toggle + Quick Speaker Cards (with real v3 role/delay/trim badges & reconnect) */}
+        <div className="flex items-end justify-between gap-2 mb-1.5 px-1">
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar min-w-0">
+            {speakers.map((sp) => {
+              const nb = nativeDiagnostics?.branches.find((b) => b.endpointId === sp.endpointId);
+              const totalDelay = Math.round(sp.compensationDelayMs + sp.manualDelayMs);
+              const bassRole = nb?.bassRole ?? (roomProfile && !roomProfile.layerBypass.bass && !roomProfile.bassPlan.bypass
+                ? (roomProfile.bassPlan.bassOwnerEndpointId === sp.endpointId ? 'owner' : 'cut')
+                : null);
+              const trimDb = nb?.trimDb ?? 0;
+              const offline = sp.status === 'DISCONNECTED' || sp.status === 'ERROR';
+              return (
+                <div
+                  key={sp.id}
+                  className={`flex items-center gap-2 px-2.5 py-1.5 rounded-xl border transition-colors shrink-0 ${
+                    selectedSpeakerId === sp.id
+                      ? 'bg-[#E89A3C]/20 border-[#E89A3C] text-white'
+                      : isLightTheme
+                        ? 'bg-[#F8F9FB]/92 text-[#14171D] border-black/10'
+                        : 'bg-[#13161C]/92 text-[#D2D6DC] border-white/10'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setSelectedSpeakerId((cur) => (cur === sp.id ? null : sp.id))}
+                    className="text-left min-w-0"
+                  >
+                    <span className="text-xs font-semibold block max-w-[140px] truncate">
+                      {(sp.customName || sp.name).replace(' (Demo)', '')}
+                      {sp.muted ? ' (Tắt)' : ''}
+                    </span>
+                    <span className="flex items-center gap-1.5 text-[10px] font-mono opacity-80 whitespace-nowrap">
+                      {offline ? (
+                        <span className="text-red-400">Mất kết nối</span>
+                      ) : totalDelay > 0 ? (
+                        <span className="text-[#FFD08D]">+{totalDelay} ms</span>
+                      ) : null}
+                      {bassRole === 'owner' && <span className="text-[#34D399]">Giữ bass</span>}
+                      {bassRole === 'cut' && <span className="text-[#93C5FD]">Giảm trầm</span>}
+                      {bassRole === 'fallback' && <span className="text-[#FBBF24]">Toàn dải (tự động)</span>}
+                      {trimDb < -0.1 && <span>{trimDb.toFixed(1)} dB</span>}
+                    </span>
+                  </button>
+                  {offline && sp.sourceNamespace === 'win' && nativeStatus.connected && (
+                    <button
+                      type="button"
+                      onClick={() => void ensureNativeOutputs(sp.endpointId)}
+                      className="px-2 py-1 rounded-md text-[10px] font-semibold bg-[#E89A3C] text-[#0D1014] whitespace-nowrap"
+                    >
+                      Kết nối lại
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </div>
 
           <button
@@ -1987,7 +2107,7 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={openSync}
+                onClick={openEarCalibration}
                 className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   isLightTheme
                     ? 'bg-black/7 hover:bg-black/13 text-[#14171D]'
@@ -1995,7 +2115,7 @@ export default function App() {
                 }`}
               >
                 <SlidersHorizontal className="w-3.5 h-3.5" />
-                Đồng bộ
+                Cân loa A/B
               </button>
 
               <button
@@ -2085,6 +2205,47 @@ export default function App() {
         onAddEndpoint={handleAddEndpoint}
         onAddDemoSet={handleAddDemoSet}
       />
+
+      {roomCalOpen && pair.length === 2 && (
+        <RoomCalibrationModal
+          open={roomCalOpen}
+          initialMode={roomCalMode}
+          pair={pair}
+          nativeUrl={nativeStatus.url}
+          diagnostics={nativeDiagnostics}
+          existingProfile={roomProfile}
+          manualBaselineFingerprint={manualFingerprint}
+          muted={masterMuted || !masterVolume}
+          ensureOutputs={ensureNativeOutputs}
+          onOpenEarAb={() => {
+            setRoomCalOpen(false);
+            openSync();
+          }}
+          onSaveProfile={(saved) => {
+            try {
+              saveRoomProfileV3(saved);
+            } catch {
+              showToast('Không lưu được cấu hình phòng vào bộ nhớ cục bộ.');
+            }
+            setRoomProfile(saved);
+            setSpeakers((prev) =>
+              prev.map((sp) => {
+                if (sp.endpointId === saved.endpointA) {
+                  return { ...sp, manualDelayMs: saved.delayAMs, compensationDelayMs: 0, measuredLatencyMs: saved.delayAMs };
+                }
+                if (sp.endpointId === saved.endpointB) {
+                  return { ...sp, manualDelayMs: saved.delayBMs, compensationDelayMs: 0, measuredLatencyMs: saved.delayBMs };
+                }
+                return sp;
+              }),
+            );
+            setSyncQuality('calibrated');
+            setLastCalibratedAt(saved.updatedAt);
+            showToast(`Đã lưu cấu hình phòng "${saved.roomName}" cho cả YouTube và FLAC.`);
+          }}
+          onClose={() => setRoomCalOpen(false)}
+        />
+      )}
 
       {earOpen && pair.length === 2 && <EarSync phoneFirst={phoneFirst} pair={pair} diagnostics={nativeDiagnostics}
         url={nativeStatus.url} ensure={ensureNativeOutputs} muted={masterMuted || !masterVolume}
