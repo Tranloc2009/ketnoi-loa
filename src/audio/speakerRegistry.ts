@@ -131,7 +131,12 @@ export function inferConnectionType(
     l.includes('jbl') ||
     l.includes('marshall') ||
     l.includes('sony') ||
+    l.includes('srs-') ||
+    l.includes('xp500') ||
+    l.includes('xp700') ||
     l.includes('bose') ||
+    l.includes('soundlink') ||
+    l.includes('flex se') ||
     l.includes('harman') ||
     l.includes('soundcore') ||
     l.includes('airpods') ||

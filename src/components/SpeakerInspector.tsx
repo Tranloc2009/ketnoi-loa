@@ -257,7 +257,12 @@ export function SpeakerInspector({
           <select
             id={`shape-${speaker.id}`}
             value={speaker.assetId}
-            onChange={(e) => onUpdate(speaker.id, { assetId: e.target.value as SpeakerShapeId })}
+            onChange={(e) =>
+              onUpdate(speaker.id, {
+                assetId: e.target.value as SpeakerShapeId,
+                assetManualOverride: true,
+              })
+            }
             className={`w-full rounded-lg px-2.5 py-2 text-xs border ${
               isLightTheme
                 ? 'bg-white border-black/12 text-[#14171D]'

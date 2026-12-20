@@ -115,6 +115,8 @@ export interface SpeakerConfig {
   /** Optional LED accent override (e.g. Sony SRS-XP500 indirect cove illumination) */
   ledEnabled?: boolean;
   ledColor?: string;
+  /** True only when user explicitly overrides 3D model shape inside SpeakerInspector */
+  assetManualOverride?: boolean;
 }
 
 export interface DiscoveredEndpoint {

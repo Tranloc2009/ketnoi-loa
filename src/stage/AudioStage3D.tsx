@@ -86,19 +86,22 @@ function getHeroPositionForSpeaker(
   sp: SpeakerConfig,
   index: number,
   total: number,
+  speakerList?: SpeakerConfig[],
 ): { x: number; z: number; rotY: number } {
   // Hero showroom composition matching SYNCBEAT_Studio_Master.blend & refs/01-stage.png:
-  // Sony standing on left plinth, Bose horizontal on elevated right plinth in true real-world proportions
+  // Sony tower always anchors the left hero plinth, Bose Flex SE anchors the right elevated plinth
   if (total === 2) {
-    const isBose = sp.assetId === 'bose-compact';
-    const isSony = sp.assetId === 'sony-tower';
-    if (isSony && index === 0) return { x: -0.64, z: 0.0, rotY: 0.08 };
-    if (isBose && index === 1) return { x: 0.76, z: 0.14, rotY: -0.10 };
-    if (isBose && index === 0) return { x: -0.76, z: 0.14, rotY: 0.10 };
-    if (isSony && index === 1) return { x: 0.64, z: 0.0, rotY: -0.08 };
+    const hasSony = speakerList?.some((s) => s.assetId === 'sony-tower') ?? false;
+    const hasBose = speakerList?.some((s) => s.assetId === 'bose-compact') ?? false;
+    if (hasSony && hasBose) {
+      if (sp.assetId === 'sony-tower') return { x: -0.64, z: 0.0, rotY: 0.08 };
+      if (sp.assetId === 'bose-compact') return { x: 0.76, z: 0.14, rotY: -0.10 };
+    }
+    if (sp.assetId === 'sony-tower') return { x: index === 0 ? -0.64 : 0.64, z: 0.0, rotY: index === 0 ? 0.08 : -0.08 };
+    if (sp.assetId === 'bose-compact') return { x: index === 0 ? -0.76 : 0.76, z: 0.14, rotY: index === 0 ? 0.10 : -0.10 };
     return index === 0
-      ? { x: -0.70, z: 0.0, rotY: 0.08 }
-      : { x: 0.70, z: 0.10, rotY: -0.08 };
+      ? { x: -0.76, z: 0.0, rotY: 0.08 }
+      : { x: 0.76, z: 0.10, rotY: -0.08 };
   }
   return {
     x: sp.stagePosition.x * 0.72,
@@ -423,7 +426,7 @@ export function AudioStage3D({
         studioGlbRoot = loadedStudio.group;
         studioGlbRoot.scale.setScalar(STAGE_METERS_SCALE);
         studioGlbRoot.position.set(0, 0, 0);
-        studioGlbRoot.visible = propsRef.current.stageTheme === 'luxury-studio';
+        studioGlbRoot.visible = propsRef.current.stageTheme !== 'minimal-white';
         scene.add(studioGlbRoot);
         if (studioGlbRoot.visible) {
           floor.visible = false;
@@ -574,7 +577,7 @@ export function AudioStage3D({
             },
             isSoftwareGl,
           );
-          const pos = getHeroPositionForSpeaker(sp, i, speakerList.length);
+          const pos = getHeroPositionForSpeaker(sp, i, speakerList.length, speakerList);
           rig.root.position.set(pos.x, 0, pos.z);
           rig.root.rotation.y = pos.rotY;
           scene.add(rig.root);
@@ -740,8 +743,7 @@ export function AudioStage3D({
 
         const anchorX = (_projVec.x * 0.5 + 0.5) * stageW;
         const anchorY = (-_projVec.y * 0.5 + 0.5) * stageH;
-        const side: 'left' | 'right' =
-          speakerList.length === 2 ? (i === 0 ? 'left' : 'right') : anchorX < stageW * 0.5 ? 'left' : 'right';
+        const side: 'left' | 'right' = anchorX < stageW * 0.5 ? 'left' : 'right';
 
         const dx = side === 'left' ? -52 : 52;
         const dy = -42;
@@ -793,8 +795,8 @@ export function AudioStage3D({
       const dampAmt = reducedMotion ? 1 : 1 - Math.exp(-5.5 * dt);
       applyQualitySettings();
 
-      // Keep Luxury Studio using the real Blender architectural showroom GLB, while preserving all alternate themes
-      const useBlenderStudio = curThemeId === 'luxury-studio' && Boolean(studioGlbRoot);
+      // Show real Blender architectural showroom GLB for all dark themes (fallback light floor only on Minimal White)
+      const useBlenderStudio = curThemeId !== 'minimal-white' && Boolean(studioGlbRoot);
       if (studioGlbRoot) studioGlbRoot.visible = useBlenderStudio;
       floor.visible = !useBlenderStudio;
       backWall.visible = !useBlenderStudio;
@@ -830,7 +832,7 @@ export function AudioStage3D({
         const entry = rigs.get(sp.id);
         if (!entry) return;
         const rig = entry.rig;
-        const pos = getHeroPositionForSpeaker(sp, i, curSpeakers.length);
+        const pos = getHeroPositionForSpeaker(sp, i, curSpeakers.length, curSpeakers);
 
         rig.root.position.x = THREE.MathUtils.damp(rig.root.position.x, pos.x, 7, dt);
         rig.root.position.z = THREE.MathUtils.damp(rig.root.position.z, pos.z, 7, dt);
@@ -893,7 +895,8 @@ export function AudioStage3D({
           _desiredTarget.set(p.x, isBose ? 0.46 : 0.92, p.z);
           _desiredCamPos.set(p.x * 0.72, isBose ? 0.74 : 1.15, p.z + (isBose ? 2.55 : 3.45));
         } else {
-          const aspectScale = stageW / Math.max(1, stageH) < 1.35 ? 1.14 : 1.0;
+          const aspect = stageW / Math.max(1, stageH);
+          const aspectScale = aspect < 1.15 ? 1.28 : aspect < 1.4 ? 1.14 : 1.0;
           const countZ =
             curSpeakers.length === 0 ? 5.5 : curSpeakers.length === 1 ? 4.8 : curSpeakers.length === 2 ? 5.72 : 6.4;
           _desiredTarget.set(0, 0.64, 0.06);

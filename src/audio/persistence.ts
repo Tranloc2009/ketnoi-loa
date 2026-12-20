@@ -1,8 +1,33 @@
 import type {
   FlacTrackMetadata,
+  SpeakerConfig,
   SyncBeatPersistedState,
 } from '../types/syncbeat';
 import { createFlatEqConfig } from './parametricEq';
+import { matchSpeakerAsset } from './speakerRegistry';
+
+/**
+ * Auto-migrate pre-v3.1 saved speakers whose real Windows device name is Sony SRS-XP500/XP700/XV
+ * or Bose SoundLink Flex SE, but had legacy fallback assetIds (e.g. harman-dome / marshall-amp / sony-ult)
+ * persisted in localStorage before the dedicated Blender 3D models existed.
+ */
+export function migratePersistedSpeakerAsset(sp: SpeakerConfig): SpeakerConfig {
+  if (sp.assetManualOverride) return sp;
+  const probe = `${sp.name || ''} ${sp.customName || ''} ${sp.brand || ''} ${sp.model || ''}`;
+  const matched = matchSpeakerAsset(probe);
+  if (
+    (matched.assetId === 'sony-tower' || matched.assetId === 'bose-compact') &&
+    sp.assetId !== matched.assetId
+  ) {
+    return {
+      ...sp,
+      assetId: matched.assetId,
+      brand: matched.brand,
+      model: matched.model,
+    };
+  }
+  return sp;
+}
 
 const STORAGE_KEY = 'syncbeat_3d_state_v1';
 const DB_NAME = 'syncbeat_flac_library_db';
@@ -45,14 +70,23 @@ export function loadPersistedState(): SyncBeatPersistedState {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_PERSISTED_STATE;
     const parsed = JSON.parse(raw) as Partial<SyncBeatPersistedState>;
+    const migratedSpeakers = Array.isArray(parsed.speakers)
+      ? parsed.speakers.map(migratePersistedSpeakerAsset)
+      : [];
+    const migratedProfiles =
+      Array.isArray(parsed.profiles) && parsed.profiles.length > 0
+        ? parsed.profiles.map((prof) => ({
+            ...prof,
+            speakers: Array.isArray(prof.speakers)
+              ? prof.speakers.map(migratePersistedSpeakerAsset)
+              : [],
+          }))
+        : DEFAULT_PERSISTED_STATE.profiles;
     return {
       ...DEFAULT_PERSISTED_STATE,
       ...parsed,
-      speakers: Array.isArray(parsed.speakers) ? parsed.speakers : [],
-      profiles:
-        Array.isArray(parsed.profiles) && parsed.profiles.length > 0
-          ? parsed.profiles
-          : DEFAULT_PERSISTED_STATE.profiles,
+      speakers: migratedSpeakers,
+      profiles: migratedProfiles,
       masterEq:
         parsed.masterEq && Array.isArray(parsed.masterEq.bands)
           ? parsed.masterEq
