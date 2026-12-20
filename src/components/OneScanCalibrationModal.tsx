@@ -175,6 +175,8 @@ export function OneScanCalibrationModal({
   const [lanLink, setLanLink] = useState<LanSessionLink | null>(null);
   const [lanAdapterIdx, setLanAdapterIdx] = useState(0);
   const [lanProbePlaying, setLanProbePlaying] = useState(false);
+  const lanRoundRef = useRef(0);
+  const [lanCountdown, setLanCountdown] = useState(0);
   const [lanWaitingReport, setLanWaitingReport] = useState(false);
   const [lanStage, setLanStage] = useState<'baseline' | 'verify'>('baseline');
 
@@ -543,6 +545,9 @@ export function OneScanCalibrationModal({
   const handleEmergencyStop = useCallback(
     async (closeAfter = false) => {
       abortedRef.current = true;
+      lanRoundRef.current = 0;
+      setLanCountdown(0);
+      setLanWaitingReport(false);
       clearTimers();
       setLanProbePlaying(false);
       await restoreRollbackIfNeeded();
@@ -678,6 +683,11 @@ export function OneScanCalibrationModal({
       // Mode B: Honest LAN HTTP Fallback ("Chế độ nhập bản thu")
       setTransportMode('lan-file');
       setPhase('PAIRING');
+      lanRoundRef.current = 0;
+      setLanCountdown(0);
+      setLanProbePlaying(false);
+      setLanWaitingReport(false);
+      setLanLink(null);
       setLanStage('baseline');
       setStatusLine('Đang dùng Chế độ nhập bản thu qua Wi-Fi nội bộ (LAN HTTP).');
       try {
@@ -766,24 +776,29 @@ export function OneScanCalibrationModal({
   useEffect(() => {
     if (!open || transportMode !== 'lan-file' || !lanLink || !lanWaitingReport) return;
     let alive = true;
+    const round = lanRoundRef.current;
+    if (!round) return;
     const id = window.setInterval(() => {
-      void phoneLanApi<{ seen?: boolean; report?: RoomReportV3 }>('poll', lanLink.token)
+      void phoneLanApi<{ seen?: boolean; round: number; reportV3?: RoomReportV3 }>('status', lanLink.token)
         .then((res) => {
           if (!alive) return;
           if (res.seen) setPhoneConnected(true);
-          if (res.report && res.report.mode === 'v3-room') {
+          if (round === lanRoundRef.current && res.round === round && res.reportV3?.mode === 'v3-room') {
+            lanRoundRef.current = 0;
             setLanWaitingReport(false);
-            void handleLanOrPcReport(res.report);
+            void handleLanOrPcReport(res.reportV3);
           }
         })
-        .catch(() => {});
+        .catch(() => {
+          if (alive && lanRoundRef.current === round) setErrorLine('Không đọc được phiên LAN. Kiểm tra kết nối hoặc mở lại QR.');
+        });
     }, 1200);
     return () => {
       alive = false;
       window.clearInterval(id);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, transportMode, lanLink, lanWaitingReport]);
+  }, [open, transportMode, lanLink, lanWaitingReport, lanStage]);
 
   // LAN / PC file report processor (also runs true Baseline -> Apply -> Verify!)
   const handleLanOrPcReport = useCallback(
@@ -863,9 +878,32 @@ export function OneScanCalibrationModal({
       setErrorLine('Cần cả hai loa Windows đang kết nối trước khi phát tiếng đo.');
       return;
     }
+    if (abortedRef.current) return;
     setLanStage(stage);
     setLanProbePlaying(true);
-    setLanWaitingReport(true);
+    setLanWaitingReport(false);
+    lanRoundRef.current = 0;
+    if (lanLink) {
+      try {
+        const armed = await phoneLanApi<{round:number;mode:string}>('arm', lanLink.token, {
+          mode: 'v3-room', positionIndex: 0, totalPositions: 1, recordSec: 26,
+          speakerA: nameA, speakerB: nameB,
+        });
+        if (!armed.round || armed.mode !== 'v3-room') throw new Error();
+        if (abortedRef.current || lanLinkRef.current !== lanLink) return;
+        lanRoundRef.current = armed.round;
+        for (let n = 7; n > 0; n--) {
+          setLanCountdown(n);
+          await new Promise(resolve => window.setTimeout(resolve, 1000));
+          if (abortedRef.current || lanLinkRef.current !== lanLink) return;
+        }
+        setLanCountdown(0);
+      } catch {
+        setLanProbePlaying(false);
+        setErrorLine('Không mở được lượt đo trên iPhone. Đóng phiên và quét QR mới.');
+        return;
+      }
+    }
     const res = await selectNativeSource(
       {
         kind: 'test-tone',
@@ -883,7 +921,12 @@ export function OneScanCalibrationModal({
       setErrorLine(res.error || 'Không phát được chuỗi đo.');
       return;
     }
-    window.setTimeout(() => setLanProbePlaying(false), Math.round((PROBE_DURATION_SEC + 0.5) * 1000));
+    if (abortedRef.current || lanLinkRef.current !== lanLink) return;
+    if (lanLink) setLanWaitingReport(true);
+    const startedRound = lanRoundRef.current;
+    window.setTimeout(() => {
+      if (lanLinkRef.current === lanLink && (lanRoundRef.current === startedRound || !lanRoundRef.current)) setLanProbePlaying(false);
+    }, Math.round((PROBE_DURATION_SEC + 0.5) * 1000));
   };
 
   // Decode a user-picked .wav/.m4a recording directly on PC (offline fallback)
@@ -900,6 +943,8 @@ export function OneScanCalibrationModal({
         const analyzer = (window as unknown as { syncbeatAnalyzeRoomV3?: (s: Float32Array, r: number, o?: { positionIndex?: number }) => RoomReportV3 }).syncbeatAnalyzeRoomV3;
         if (!analyzer) throw new Error('Không tải được bộ phân tích âm học v3.');
         const report = analyzer(mono, decoded.sampleRate, { positionIndex: baselineReportsRef.current.length });
+        lanRoundRef.current = 0;
+        setLanWaitingReport(false);
         await handleLanOrPcReport(report);
       } finally {
         await ctx.close();
@@ -1046,7 +1091,7 @@ export function OneScanCalibrationModal({
 
                   <div className="max-w-md space-y-1.5">
                     <p className="text-base font-semibold text-[#F5F2EB]">
-                      Đặt điện thoại ngang tai ở chỗ bạn thường ngồi
+                      LAN không tự bật mic. Bấm phát trên PC rồi chạm “Quay có tiếng” trên iPhone trong 7 giây đếm ngược. Thu tới khi hết tiếng và chọn Dùng video.
                     </p>
                     <p className="text-xs text-[#9EA6B5] leading-relaxed">
                       Quét QR bằng Camera iPhone, chạm <strong className="text-[#F5F2EB]">“Bắt đầu cân loa”</strong> rồi đặt máy xuống.
@@ -1119,7 +1164,7 @@ export function OneScanCalibrationModal({
                         className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2.5 rounded-xl bg-[#FFB55C] hover:bg-[#FFC47A] text-[#101216] text-xs font-bold disabled:opacity-50"
                       >
                         <Radio className="w-4 h-4" />
-                        {lanProbePlaying ? 'Đang phát chuỗi đo (~18s)…' : 'Phát chuỗi đo gốc (~18s)'}
+                        {lanCountdown ? 'Bắt đầu thu trên iPhone · '+lanCountdown+' s' : lanProbePlaying ? 'Đang phát chuỗi đo (~18s)…' : 'Phát chuỗi đo gốc (~18s)'}
                       </button>
 
                       <button
@@ -1423,7 +1468,7 @@ export function OneScanCalibrationModal({
                     className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-[#34D399]/18 hover:bg-[#34D399]/28 border border-[#34D399]/40 text-[#34D399] text-xs font-semibold"
                   >
                     <Radio className="w-3.5 h-3.5" />
-                    {lanProbePlaying ? 'Đang phát lượt kiểm chứng…' : 'Đo kiểm chứng (Lượt 2)'}
+                    {lanCountdown ? 'Bắt đầu thu trên iPhone · '+lanCountdown+' s' : lanProbePlaying ? 'Đang phát lượt kiểm chứng…' : 'Đo kiểm chứng (Lượt 2)'}
                   </button>
                 )}
               </div>

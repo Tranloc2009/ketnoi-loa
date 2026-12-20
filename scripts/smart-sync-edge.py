@@ -208,6 +208,7 @@ async def main():
   async def phone_config(req):
     return web.json_response(dict(relayUrl=relay_enabled['url']))
 
+  lan_round={'id':0, 'reading':None}
   async def phone_lan(req):
     action = req.match_info['action']
     if action == 'open':
@@ -219,7 +220,12 @@ async def main():
       ))
     if action == 'close':
       return web.json_response(dict(ok=True))
-    return web.json_response(dict(seen=True, round=1, mode='v3-room', report=make_report(-64, 3.8, -14.0)))
+    if action=='arm':
+      data=await req.json()
+      assert data['mode']=='v3-room' and data['recordSec']>=20
+      lan_round['id']+=1
+      lan_round['reading']=None
+    return web.json_response(dict(seen=True, round=lan_round['id'], mode='v3-room', report=None, reportV3=lan_round['reading']))
 
   ui = web.Application()
   ui.router.add_get('/phone/config', phone_config)
@@ -502,11 +508,29 @@ async def main():
 
       phone_lan = await context.new_page()
       await phone_lan.set_viewport_size(dict(width=390, height=844))
-      await phone_lan.route('**/state', lambda r: r.fulfill(json={'round': 1, 'done': False, 'mode': 'v3-room', 'positionIndex': 0, 'totalPositions': 1, 'speakerA': 'Sony SRS-XP500', 'speakerB': 'Bose Flex SE', 'recordSec': 20}))
+      await phone_lan.route('**/state', lambda r: r.fulfill(json={'round': lan_round['id'], 'done': False, 'mode': 'v3-room', 'positionIndex': 0, 'totalPositions': 1, 'speakerA': 'Sony SRS-XP500', 'speakerB': 'Bose Flex SE', 'recordSec': 20}))
       await phone_lan.goto(f'http://127.0.0.1:{UI_PORT}/phone.html')
       await phone_lan.get_by_role('heading', name='Chế độ nhập bản thu').wait_for(timeout=6000)
       await phone_lan.screenshot(path='docs/screenshots/iphone-lan-390x844.png')
 
+      relay_enabled['url']=''
+      lan_ctx=await b.new_context(viewport=dict(width=1280,height=720))
+      pc=await lan_ctx.new_page()
+      await pc.add_init_script('localStorage.syncbeat_3d_state_v1='+json.dumps(json.dumps(dict(speakers=sp)))+';')
+      await pc.goto(f'http://127.0.0.1:{UI_PORT}/{nav_qs}')
+      await pc.get_by_test_id('primary-calibrate-btn').wait_for(timeout=15000)
+      await pc.wait_for_timeout(1500)
+      await pc.get_by_test_id('primary-calibrate-btn').click()
+      await pc.get_by_test_id('onescan-qr-box').wait_for(timeout=12000)
+      assert await phone_lan.locator('#file-fields').is_disabled()
+      await pc.get_by_text('Phát chuỗi đo gốc',exact=False).first.click()
+      await phone_lan.wait_for_function("!document.querySelector('#file-fields').disabled",timeout=8000)
+      assert lan_round['id']==1
+      await pc.wait_for_timeout(8100)
+      lan_round['reading']=make_report(-64,3.8,-14.0)
+      await pc.get_by_text('Đo kiểm chứng (Lượt 2)',exact=True).first.wait_for(timeout=13000)
+      print('PASS LAN starts at round zero, enables phone controls, ingests reportV3',flush=True)
+      await lan_ctx.close()
       await b.close()
       print('ALL EDGE V3.1 E2E & SCREENSHOTS PASSED!', flush=True)
   finally:

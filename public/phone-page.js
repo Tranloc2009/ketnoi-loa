@@ -669,14 +669,14 @@
 
       if (round !== state.round) {
         round = state.round;
-        setFileInfo(`Sẵn sàng thu ${recordSec} giây khi hai loa bắt đầu phát nhịp thử.`);
+        setFileInfo(`Chạm “Quay có tiếng” ngay hoặc chọn tệp Ghi âm sau khi thu. LAN không tự bật mic.`);
       }
       fields.disabled = !round || state.done;
       statusText.textContent = state.done
         ? 'Đã gửi số đo. Xem kết quả và bước tiếp theo trên PC.'
         : round
-          ? `Lượt ${round} · Thu ${recordSec} giây ngay khi nghe tiếng thử`
-          : 'Đã nối với PC. Bấm “Phát nhịp đo” trên PC.';
+          ? `Lượt ${round} · Thu ngay đến khi hết tiếng, rồi chọn Dùng video`
+          : 'Đã nối. Bấm “Phát chuỗi đo gốc” trên PC. Bạn có 7 giây để bấm quay.';
     } catch {
       if (!busy) {
         fields.disabled = true;
@@ -687,7 +687,7 @@
   }
 
   poll();
-  setInterval(poll, 1500);
+  setInterval(poll, 750);
 
   for (const input of filePanel.querySelectorAll('input[type="file"]')) {
     input.onclick = () => {
