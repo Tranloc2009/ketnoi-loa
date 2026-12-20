@@ -1,7 +1,13 @@
 import * as THREE from 'three';
 import type { SpeakerShapeId } from '../types/syncbeat';
 import type { ProceduralTexturePack } from './proceduralTextures';
-import { hasGlbForShape, loadClonedSpeakerGlb } from './glbLoader';
+import {
+  hasGlbForShape,
+  loadClonedSceneGlb,
+  loadClonedSpeakerGlb,
+  PEDESTAL_GLB_URL,
+  type LodLevel,
+} from './glbLoader';
 
 export const STAGE_METERS_SCALE = 2.75;
 
@@ -10,6 +16,7 @@ export interface SpeakerRigHandles {
   modelGroup: THREE.Group;
   pedestalRing: THREE.Mesh;
   pedestalRingMat: THREE.MeshStandardMaterial;
+  pedestalAccentMats: THREE.MeshStandardMaterial[];
   hitProxy: THREE.Mesh;
   bassCones: THREE.Object3D[];
   ledMaterials: THREE.MeshStandardMaterial[];
@@ -20,6 +27,9 @@ export interface SpeakerRigHandles {
   baseConeScales: THREE.Vector3[];
   baseConePositions: THREE.Vector3[];
   originalColors: THREE.Color[];
+  currentLod: LodLevel;
+  setLod: (lod: LodLevel) => void;
+  applyLedStyle: (enabled: boolean, colorHex: string, level: number, isSoftwareGl: boolean) => void;
   dispose: () => void;
 }
 
@@ -130,6 +140,8 @@ export function buildSpeakerRig(
   textures: ProceduralTexturePack,
   plinthHex: number,
   maxAnisotropy = 4,
+  initialLod: LodLevel = 0,
+  onAssetProgress?: (ratio: number) => void,
 ): SpeakerRigHandles {
   const root = new THREE.Group();
   root.userData.speakerId = speakerId;
@@ -661,8 +673,9 @@ export function buildSpeakerRig(
     plinthHex,
   );
   root.add(pedestalGroup);
+  const pedestalAccentMats: THREE.MeshStandardMaterial[] = [ringMat];
 
-  modelGroup.position.y = pedestalHeight + 0.011;
+  modelGroup.position.y = pedestalHeight + 0.002;
   root.add(modelGroup);
 
   // Invisible simplified proxy collider on layer 1 for fast raycasting
@@ -682,30 +695,70 @@ export function buildSpeakerRig(
 
   let disposed = false;
   let glbDispose: (() => void) | null = null;
+  let pedGlbDispose: (() => void) | null = null;
+  let activeLod: LodLevel = initialLod;
+  let lodRequestSeq = 0;
 
-  // Upgrade Sony & Bose asynchronously to real millimeter-accurate Blender 5.3 PBR GLB models!
-  if (hasGlbForShape(shapeId)) {
-    void loadClonedSpeakerGlb(shapeId, maxAnisotropy).then((loaded) => {
+  // Upgrade procedural pedestal asynchronously to turned brushed-metal Blender speaker-pedestal.glb!
+  void loadClonedSceneGlb(PEDESTAL_GLB_URL, {
+    normalizeBottomCenter: true,
+    maxAnisotropy,
+    receiveShadow: true,
+    castShadow: true,
+  }).then((loadedPed) => {
+    if (!loadedPed) return;
+    if (disposed) {
+      loadedPed.dispose();
+      return;
+    }
+    pedGlbDispose = loadedPed.dispose;
+    // Unit pedestal in Blender has radius = 0.25 m, height = 0.10 m
+    loadedPed.group.scale.set(pedestalRadius / 0.25, pedestalHeight / 0.10, pedestalRadius / 0.25);
+    // Keep soft floor contact shadow disc (index 0); hide procedural drum meshes replaced by Blender GLB
+    for (let i = 1; i < pedestalGroup.children.length; i++) {
+      pedestalGroup.children[i].visible = false;
+    }
+    pedestalGroup.add(loadedPed.group);
+    for (const m of loadedPed.materials) {
+      if ((m.name || '').toLowerCase().includes('amber') || (m.name || '').toLowerCase().includes('trim')) {
+        m.emissive = new THREE.Color(accentHex);
+        m.emissiveIntensity = 0.12;
+        pedestalAccentMats.push(m);
+      }
+    }
+  });
+
+  const clearNonLightModelChildren = () => {
+    for (const child of [...modelGroup.children]) {
+      if (!(child instanceof THREE.PointLight)) {
+        modelGroup.remove(child);
+        child.traverse((o) => {
+          if (o instanceof THREE.Mesh && !o.userData?.fromGlbCache) {
+            o.geometry?.dispose();
+            const ms = Array.isArray(o.material) ? o.material : [o.material];
+            ms.forEach((m) => m?.dispose());
+          }
+        });
+      }
+    }
+  };
+
+  const applySpeakerLod = (targetLod: LodLevel) => {
+    if (!hasGlbForShape(shapeId)) return;
+    const reqId = ++lodRequestSeq;
+    activeLod = targetLod;
+    void loadClonedSpeakerGlb(shapeId, targetLod, maxAnisotropy, onAssetProgress).then((loaded) => {
       if (!loaded) return;
-      if (disposed) {
+      if (disposed || reqId !== lodRequestSeq) {
         loaded.dispose();
         return;
       }
+      const prevDispose = glbDispose;
       glbDispose = loaded.dispose;
-      // Remove fallback mesh children while preserving cove PointLights
-      for (const child of [...modelGroup.children]) {
-        if (!(child instanceof THREE.PointLight)) {
-          modelGroup.remove(child);
-          child.traverse((o) => {
-            if (o instanceof THREE.Mesh) {
-              o.geometry?.dispose();
-              const ms = Array.isArray(o.material) ? o.material : [o.material];
-              ms.forEach((m) => m?.dispose());
-            }
-          });
-        }
-      }
-      // Uniform true product scale in stage units (exact Sony:Bose millimeter ratio preserved!)
+      clearNonLightModelChildren();
+      prevDispose?.();
+
+      // Exact millimeter scale in stage units (preserves true Sony:Bose physical proportions!)
       loaded.group.scale.setScalar(STAGE_METERS_SCALE);
       modelGroup.add(loaded.group);
 
@@ -715,34 +768,67 @@ export function buildSpeakerRig(
       bodyMaterials.push(...loaded.bodyMaterials);
       originalColors.length = 0;
       originalColors.push(...loaded.originalColors);
+
+      // Register recessed Sony X-Balanced woofers for subtle real-bass driver excursion (NEVER cabinet bounce!)
+      bassCones.length = 0;
+      baseConeScales.length = 0;
+      baseConePositions.length = 0;
+      for (const cone of loaded.bassCones) {
+        bassCones.push(cone);
+        baseConeScales.push(cone.scale.clone());
+        baseConePositions.push(cone.position.clone());
+      }
     });
+  };
+
+  if (hasGlbForShape(shapeId)) {
+    applySpeakerLod(initialLod);
   }
+
+  const _ledTmpColor = new THREE.Color();
+  const applyLedStyle = (enabled: boolean, colorHex: string, level: number, isSoftwareGl: boolean) => {
+    _ledTmpColor.set(colorHex || '#ff8c1a');
+    for (const lm of ledMaterials) {
+      const isStatus = (lm.name || '').toLowerCase().includes('status');
+      if (isStatus) {
+        lm.emissiveIntensity = enabled ? 2.2 : 0.6;
+        continue;
+      }
+      if (!enabled) {
+        lm.emissiveIntensity = 0.04;
+      } else {
+        lm.color.copy(_ledTmpColor);
+        lm.emissive.copy(_ledTmpColor);
+        lm.emissiveIntensity = 1.25 + level * 1.55;
+      }
+    }
+    for (const cl of coveLights) {
+      if (!enabled || isSoftwareGl) {
+        cl.intensity = 0;
+      } else {
+        cl.color.copy(_ledTmpColor);
+        cl.intensity = 0.55 + level * 0.75;
+      }
+    }
+  };
 
   const dispose = () => {
     disposed = true;
     glbDispose?.();
-    root.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh) {
-        const mesh = obj as THREE.Mesh;
-        // Shared GLB geometries stay in template cache; only dispose procedural geometries
-        if (!mesh.userData?.fromGlbCache) {
-          // Safe to dispose non-GLB meshes; GLB materials already disposed via glbDispose
-        }
-      }
-    });
-    for (const m of bodyMaterials) m.dispose();
-    for (const m of ledMaterials) m.dispose();
+    pedGlbDispose?.();
+    clearNonLightModelChildren();
     ring.geometry.dispose();
     ringMat.dispose();
     hitProxy.geometry.dispose();
     (hitProxy.material as THREE.Material).dispose();
   };
 
-  return {
+  const handles: SpeakerRigHandles = {
     root,
     modelGroup,
     pedestalRing: ring,
     pedestalRingMat: ringMat,
+    pedestalAccentMats,
     hitProxy,
     bassCones,
     ledMaterials,
@@ -753,6 +839,16 @@ export function buildSpeakerRig(
     baseConeScales,
     baseConePositions,
     originalColors,
+    get currentLod() {
+      return activeLod;
+    },
+    setLod: (nextLod: LodLevel) => {
+      if (nextLod !== activeLod) {
+        applySpeakerLod(nextLod);
+      }
+    },
+    applyLedStyle,
     dispose,
   };
+  return handles;
 }

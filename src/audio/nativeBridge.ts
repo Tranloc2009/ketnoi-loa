@@ -10,7 +10,21 @@ import type {
 } from '../types/syncbeat';
 import { inferConnectionType } from './speakerRegistry';
 
-export const DEFAULT_NATIVE_LOOPBACK_URL = 'http://127.0.0.1:48731';
+function resolveDefaultNativeLoopbackUrl(): string {
+  if (
+    typeof window !== 'undefined' &&
+    (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost')
+  ) {
+    const raw = new URLSearchParams(window.location.search).get('nativePort');
+    if (raw && /^\d{4,5}$/.test(raw)) {
+      const p = Number(raw);
+      if (p >= 1024 && p <= 65535) return `http://127.0.0.1:${p}`;
+    }
+  }
+  return 'http://127.0.0.1:48731';
+}
+
+export const DEFAULT_NATIVE_LOOPBACK_URL = resolveDefaultNativeLoopbackUrl();
 
 // Held strictly in JS memory (never persisted to localStorage / sessionStorage)
 let inMemoryNativeToken: string | null = null;

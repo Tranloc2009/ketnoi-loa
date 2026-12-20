@@ -11,7 +11,13 @@ import type {
 } from '../types/syncbeat';
 import { getStageTheme } from '../audio/stageThemes';
 import { createProceduralTextures, type ProceduralTexturePack } from './proceduralTextures';
-import { buildSpeakerRig, type SpeakerRigHandles } from './speakerModels';
+import {
+  loadClonedSceneGlb,
+  preloadStudioAndSpeakers,
+  STUDIO_GLB_URL,
+  type LodLevel,
+} from './glbLoader';
+import { buildSpeakerRig, STAGE_METERS_SCALE, type SpeakerRigHandles } from './speakerModels';
 
 export interface StagePerfMetrics {
   fps: number;
@@ -81,18 +87,18 @@ function getHeroPositionForSpeaker(
   index: number,
   total: number,
 ): { x: number; z: number; rotY: number } {
-  // Hero composition matching refs/01-stage.png:
-  // Sony standing on left, Bose horizontal slightly closer on elevated pedestal on right
+  // Hero showroom composition matching SYNCBEAT_Studio_Master.blend & refs/01-stage.png:
+  // Sony standing on left plinth, Bose horizontal on elevated right plinth in true real-world proportions
   if (total === 2) {
     const isBose = sp.assetId === 'bose-compact';
     const isSony = sp.assetId === 'sony-tower';
-    if (isSony && index === 0) return { x: -0.66, z: -0.10, rotY: 0.08 };
-    if (isBose && index === 1) return { x: 0.74, z: 0.72, rotY: -0.07 };
-    if (isBose && index === 0) return { x: -0.74, z: 0.72, rotY: 0.07 };
-    if (isSony && index === 1) return { x: 0.66, z: -0.10, rotY: -0.08 };
+    if (isSony && index === 0) return { x: -0.64, z: 0.0, rotY: 0.08 };
+    if (isBose && index === 1) return { x: 0.76, z: 0.14, rotY: -0.10 };
+    if (isBose && index === 0) return { x: -0.76, z: 0.14, rotY: 0.10 };
+    if (isSony && index === 1) return { x: 0.64, z: 0.0, rotY: -0.08 };
     return index === 0
-      ? { x: -0.72, z: 0.0, rotY: 0.08 }
-      : { x: 0.72, z: 0.15, rotY: -0.08 };
+      ? { x: -0.70, z: 0.0, rotY: 0.08 }
+      : { x: 0.70, z: 0.10, rotY: -0.08 };
   }
   return {
     x: sp.stagePosition.x * 0.72,
@@ -100,6 +106,17 @@ function getHeroPositionForSpeaker(
     rotY: sp.stagePosition.rotationY,
   };
 }
+
+const HOVER_STATUS_VI: Record<SpeakerConfig['status'], string> = {
+  PAIRED: 'Đã ghép đôi',
+  AVAILABLE: 'Sẵn sàng',
+  INITIALIZING: 'Đang khởi tạo',
+  READY: 'Sẵn sàng',
+  STREAMING: 'Đang phát',
+  MUTED: 'Đã tắt tiếng',
+  DISCONNECTED: 'Mất kết nối',
+  ERROR: 'Lỗi kết nối',
+};
 
 export function AudioStage3D({
   speakers,
@@ -119,7 +136,10 @@ export function AudioStage3D({
   const [webglError, setWebglError] = useState<string | null>(null);
   const [callouts, setCallouts] = useState<ProjectedCallout[]>([]);
   const [cameraMoved, setCameraMoved] = useState(false);
+  const [hoveredSpeaker, setHoveredSpeaker] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [assetProgress, setAssetProgress] = useState<number>(1);
   const resetCameraFnRef = useRef<(() => void) | null>(null);
+  const hoveredIdRef = useRef<string | null>(null);
 
   const propsRef = useRef({
     speakers,
@@ -170,17 +190,44 @@ export function AudioStage3D({
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-    const applyPixelRatio = () => {
+    // Adaptive DPR & LOD management (Section 17: LOW / MEDIUM / HIGH / AUTO)
+    // In AUTO mode: drops DPR first before lowering model LOD, preserving audio stability!
+    let autoDprCap = isSoftwareGl ? 1.0 : Math.min(window.devicePixelRatio || 1, 2.0);
+    let autoLodLevel: LodLevel = isSoftwareGl ? 2 : 0;
+    let lastAppliedQuality: GraphicsQuality | null = null;
+    let lastAppliedDpr = 0;
+
+    const resolveTargetLod = (q: GraphicsQuality): LodLevel => {
+      if (isSoftwareGl || q === 'low') return 2;
+      if (q === 'medium') return 1;
+      if (q === 'high') return 0;
+      return autoLodLevel;
+    };
+
+    const applyQualitySettings = () => {
       const q = propsRef.current.graphicsQuality;
+      let targetDpr = 1;
+      let wantShadows = !isSoftwareGl;
       if (isSoftwareGl || q === 'low') {
-        renderer.setPixelRatio(1);
+        targetDpr = 1;
+        wantShadows = false;
       } else if (q === 'medium') {
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+        targetDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      } else if (q === 'high') {
+        targetDpr = Math.min(window.devicePixelRatio || 1, 2.0);
       } else {
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+        targetDpr = Math.min(window.devicePixelRatio || 1, autoDprCap);
+        wantShadows = autoLodLevel < 2;
+      }
+      if (Math.abs(targetDpr - lastAppliedDpr) > 0.05 || lastAppliedQuality !== q) {
+        lastAppliedDpr = targetDpr;
+        lastAppliedQuality = q;
+        renderer.setPixelRatio(targetDpr);
+        renderer.shadowMap.enabled = wantShadows;
       }
     };
-    applyPixelRatio();
+    const applyPixelRatio = applyQualitySettings;
+    applyQualitySettings();
 
     let stageW = container.clientWidth || 1280;
     let stageH = container.clientHeight || 720;
@@ -243,6 +290,8 @@ export function AudioStage3D({
 
     resetCameraFnRef.current = () => {
       userManualOrbit = false;
+      hoveredIdRef.current = null;
+      setHoveredSpeaker(null);
       setCameraMoved(false);
       propsRef.current.onSelectSpeaker(null);
     };
@@ -349,6 +398,40 @@ export function AudioStage3D({
     slats.computeBoundingSphere();
     scene.add(slats);
 
+    // Load Real Blender Architectural Showroom GLB (syncbeat-studio.glb: honed dark stone floor,
+    // matte graphite acoustic wall & warm walnut vertical wood slats matching studio_main_1920x1080.png!)
+    let studioGlbRoot: THREE.Group | null = null;
+    let studioGlbDispose: (() => void) | null = null;
+    if (!isSoftwareGl) {
+      setAssetProgress(0.25);
+      void preloadStudioAndSpeakers(resolveTargetLod(propsRef.current.graphicsQuality)).then(() => {
+        if (!disposed) setAssetProgress(1);
+      });
+    }
+    void loadClonedSceneGlb(STUDIO_GLB_URL, {
+      normalizeBottomCenter: false,
+      maxAnisotropy: maxAniso,
+      receiveShadow: true,
+      castShadow: false,
+    }).then((loadedStudio) => {
+      if (!loadedStudio) return;
+      if (disposed) {
+        loadedStudio.dispose();
+        return;
+      }
+      studioGlbDispose = loadedStudio.dispose;
+      studioGlbRoot = loadedStudio.group;
+      studioGlbRoot.scale.setScalar(STAGE_METERS_SCALE);
+      studioGlbRoot.position.set(0, 0, 0);
+      studioGlbRoot.visible = propsRef.current.stageTheme === 'luxury-studio';
+      scene.add(studioGlbRoot);
+      if (studioGlbRoot.visible) {
+        floor.visible = false;
+        backWall.visible = false;
+        slats.visible = false;
+      }
+    });
+
     // Empty-stage subtle guide ring (only shown when 0 speakers)
     const emptyGuideMat = new THREE.MeshStandardMaterial({
       color: 0xffb55c,
@@ -382,8 +465,8 @@ export function AudioStage3D({
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    const wavePlane = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 1.35), waveMat);
-    wavePlane.position.set(0, 1.12, -2.01);
+    const wavePlane = new THREE.Mesh(new THREE.PlaneGeometry(5.2, 1.25), waveMat);
+    wavePlane.position.set(0, 1.04, -2.02);
     scene.add(wavePlane);
 
     const drawWallWaveform = (telemetry: VisualizerTelemetry, accentCss: string) => {
@@ -476,14 +559,35 @@ export function AudioStage3D({
         }
 
         let entry = rigs.get(sp.id);
+        const desiredLod = resolveTargetLod(propsRef.current.graphicsQuality);
         if (!entry) {
-          const rig = buildSpeakerRig(sp.assetId, sp.id, textures, plinthHex, maxAniso);
+          const rig = buildSpeakerRig(
+            sp.assetId,
+            sp.id,
+            textures,
+            plinthHex,
+            maxAniso,
+            desiredLod,
+            (ratio) => {
+              if (!disposed) setAssetProgress((prev) => (prev >= 1 ? 1 : Math.max(prev, ratio)));
+            },
+          );
           const pos = getHeroPositionForSpeaker(sp, i, speakerList.length);
           rig.root.position.set(pos.x, 0, pos.z);
           rig.root.rotation.y = pos.rotY;
           scene.add(rig.root);
           entry = { shapeId: sp.assetId, rig };
           rigs.set(sp.id, entry);
+        } else {
+          // Dynamically keep model LOD in sync with quality preset & AUTO performance scaler
+          const isZoomedOnThis = propsRef.current.selectedSpeakerId === sp.id;
+          const effectiveLod: LodLevel =
+            isZoomedOnThis && !isSoftwareGl && propsRef.current.graphicsQuality !== 'low'
+              ? 0
+              : desiredLod;
+          if (entry.rig.currentLod !== effectiveLod) {
+            entry.rig.setLod(effectiveLod);
+          }
         }
         hitProxies.push(entry.rig.hitProxy);
       });
@@ -523,19 +627,52 @@ export function AudioStage3D({
 
     const handlePointerMove = (e: PointerEvent) => {
       const now = performance.now();
-      if (now - lastHoverCheck < 75) return;
+      if (now - lastHoverCheck < 50) return;
       lastHoverCheck = now;
       const rect = renderer.domElement.getBoundingClientRect();
       _pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       _pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       _raycaster.setFromCamera(_pointer, camera);
       const hits = _raycaster.intersectObjects(hitProxies, false);
-      renderer.domElement.style.cursor = hits.length > 0 ? 'pointer' : 'grab';
+      if (hits.length > 0) {
+        const sid = hits[0].object.userData.speakerId as string | undefined;
+        renderer.domElement.style.cursor = 'pointer';
+        if (sid) {
+          hoveredIdRef.current = sid;
+          setHoveredSpeaker({
+            id: sid,
+            x: Math.max(90, Math.min(rect.width - 90, e.clientX - rect.left)),
+            y: Math.max(70, Math.min(rect.height - 130, e.clientY - rect.top - 18)),
+          });
+          return;
+        }
+      }
+      renderer.domElement.style.cursor = 'grab';
+      if (hoveredIdRef.current !== null) {
+        hoveredIdRef.current = null;
+        setHoveredSpeaker(null);
+      }
+    };
+
+    const handlePointerLeave = () => {
+      if (hoveredIdRef.current !== null) {
+        hoveredIdRef.current = null;
+        setHoveredSpeaker(null);
+      }
+    };
+
+    // Section 14: ESC cleanly exits speaker closeup inspection back to full showroom view!
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && (propsRef.current.selectedSpeakerId || userManualOrbit)) {
+        resetCameraFnRef.current?.();
+      }
     };
 
     renderer.domElement.addEventListener('pointerdown', handlePointerDown);
     renderer.domElement.addEventListener('pointerup', handlePointerUp);
     renderer.domElement.addEventListener('pointermove', handlePointerMove);
+    renderer.domElement.addEventListener('pointerleave', handlePointerLeave);
+    window.addEventListener('keydown', handleKeyDown);
 
     const handleResize = () => {
       stageW = container.clientWidth || window.innerWidth;
@@ -652,8 +789,15 @@ export function AudioStage3D({
 
       const theme = getStageTheme(curThemeId);
       const dampAmt = reducedMotion ? 1 : 1 - Math.exp(-5.5 * dt);
+      applyQualitySettings();
 
-      // Keep Luxury Studio tuned closely to refs/01-stage.png while preserving all other themes
+      // Keep Luxury Studio using the real Blender architectural showroom GLB, while preserving all alternate themes
+      const useBlenderStudio = curThemeId === 'luxury-studio' && Boolean(studioGlbRoot);
+      if (studioGlbRoot) studioGlbRoot.visible = useBlenderStudio;
+      floor.visible = !useBlenderStudio;
+      backWall.visible = !useBlenderStudio;
+      slats.visible = !useBlenderStudio;
+
       if (curThemeId === 'luxury-studio') {
         (scene.background as THREE.Color).lerp(_targetColor.setHex(0x0f0e0d), dampAmt);
         fog.color.lerp(_targetColor.setHex(0x0f0e0d), dampAmt);
@@ -671,11 +815,15 @@ export function AudioStage3D({
       // Sample REAL audio telemetry (zero fake animation!)
       const { telemetry, speakerLevels } = getAudio();
       const rmsGlow = telemetry.hasSignal ? telemetry.rms : 0;
+      const bassEnergy = telemetry.hasSignal
+        ? (telemetry.bins[0] + telemetry.bins[1] + telemetry.bins[2] + telemetry.bins[3]) * 0.25
+        : 0;
       rimLight.intensity = 1.85 + rmsGlow * 0.75;
-      leftWoodGlow.intensity = 1.35 + rmsGlow * 0.65;
-      rightWoodGlow.intensity = 1.35 + rmsGlow * 0.65;
+      leftWoodGlow.intensity = 1.45 + rmsGlow * 0.65;
+      rightWoodGlow.intensity = 1.45 + rmsGlow * 0.65;
 
-      // Update speaker placement, status dimming, and real subtle cove/LED brightness (NO ballooning!)
+      // Update speaker placement, hover/selection glow, LED color/toggle, and subtle driver-only bass excursion!
+      const hoveredId = hoveredIdRef.current;
       curSpeakers.forEach((sp, i) => {
         const entry = rigs.get(sp.id);
         if (!entry) return;
@@ -688,6 +836,8 @@ export function AudioStage3D({
 
         const isDisconnected = sp.status === 'DISCONNECTED' || sp.status === 'ERROR';
         const isMuted = sp.muted || sp.status === 'MUTED';
+        const isHovered = hoveredId === sp.id;
+        const isSelected = selId === sp.id;
         const spLevel = isDisconnected || isMuted ? 0 : (speakerLevels[sp.id] ?? 0);
 
         for (let m = 0; m < rig.bodyMaterials.length; m++) {
@@ -696,22 +846,39 @@ export function AudioStage3D({
           if (orig) mat.color.lerp(isDisconnected ? _greyColor : orig, dampAmt);
         }
 
-        // Subtle brass pedestal rim highlight when selected or active
-        const rimTarget = isDisconnected ? 0xef4444 : selId === sp.id ? 0xffd28a : 0xe3a857;
-        rig.pedestalRingMat.color.lerp(_targetColor.setHex(rimTarget), dampAmt);
-        rig.pedestalRingMat.emissiveIntensity = isDisconnected
+        // Subtle champagne-gold pedestal rim highlight on hover / selection (NEVER distorts speaker geometry!)
+        const rimTarget = isDisconnected ? 0xef4444 : isSelected || isHovered ? 0xffd796 : 0xe3a857;
+        const rimEmissive = isDisconnected
           ? 0.08
-          : selId === sp.id
-            ? 0.42
-            : 0.12 + spLevel * 0.25;
-
-        // Real RMS softly modulates Sony indirect amber cove lighting (never bloats enclosure!)
-        const ledBoost = isDisconnected || isMuted ? 0.18 : 1.35 + spLevel * 1.45;
-        for (const lm of rig.ledMaterials) {
-          lm.emissiveIntensity = ledBoost;
+          : isSelected
+            ? 0.55
+            : isHovered
+              ? 0.42
+              : 0.14 + spLevel * 0.25;
+        for (const pm of rig.pedestalAccentMats) {
+          pm.color.lerp(_targetColor.setHex(rimTarget), dampAmt);
+          pm.emissiveIntensity = rimEmissive;
         }
-        for (const cl of rig.coveLights) {
-          cl.intensity = isSoftwareGl || isDisconnected || isMuted ? 0 : 0.55 + spLevel * 0.65;
+
+        // Sony indirect ambient cove lighting (respects user LED on/off + custom color!)
+        const ledOn = (sp.ledEnabled ?? true) && !isDisconnected && !isMuted;
+        rig.applyLedStyle(
+          ledOn,
+          sp.ledColor || '#ff8c1a',
+          spLevel,
+          isSoftwareGl || propsRef.current.graphicsQuality === 'low',
+        );
+
+        // Microscopic physical woofer cone movement ONLY on recessed drivers during real bass (NEVER cabinet bounce!)
+        if (rig.bassCones.length > 0 && !reducedMotion) {
+          const driverPush = !isDisconnected && !isMuted && telemetry.hasSignal ? bassEnergy * 0.0014 : 0;
+          for (let c = 0; c < rig.bassCones.length; c++) {
+            const cone = rig.bassCones[c];
+            const basePos = rig.baseConePositions[c];
+            if (basePos) {
+              cone.position.z = THREE.MathUtils.damp(cone.position.z, basePos.z + driverPush, 18, dt);
+            }
+          }
         }
       });
 
@@ -724,11 +891,11 @@ export function AudioStage3D({
           _desiredTarget.set(p.x, isBose ? 0.46 : 0.92, p.z);
           _desiredCamPos.set(p.x * 0.72, isBose ? 0.74 : 1.15, p.z + (isBose ? 2.55 : 3.45));
         } else {
-          const aspectScale = stageW / Math.max(1, stageH) < 1.35 ? 1.15 : 1.0;
+          const aspectScale = stageW / Math.max(1, stageH) < 1.35 ? 1.14 : 1.0;
           const countZ =
-            curSpeakers.length === 0 ? 5.3 : curSpeakers.length === 1 ? 4.5 : curSpeakers.length === 2 ? 5.25 : 6.2;
-          _desiredTarget.set(0, 0.56, 0.08);
-          _desiredCamPos.set(0, 1.02, countZ * aspectScale);
+            curSpeakers.length === 0 ? 5.5 : curSpeakers.length === 1 ? 4.8 : curSpeakers.length === 2 ? 5.72 : 6.4;
+          _desiredTarget.set(0, 0.64, 0.06);
+          _desiredCamPos.set(0, 1.06, countZ * aspectScale);
         }
         const camDamp = reducedMotion ? 1 : 1 - Math.exp(-4.5 * dt);
         camera.position.lerp(_desiredCamPos, camDamp);
@@ -751,12 +918,32 @@ export function AudioStage3D({
         projectCallouts(curSpeakers);
       }
 
-      // Report real WebGL performance metrics once per second
+      // Report real WebGL performance metrics once per second + run AUTO quality governor!
       if (now - lastPerfEmit >= 1000) {
         const elapsed = now - lastPerfEmit;
+        const fpsVal = Math.round((perfFrames * 1000) / elapsed);
+        const ftMs = Math.round((elapsed / Math.max(1, perfFrames)) * 10) / 10;
+
+        // Section 17 AUTO mode: step down DPR first, then model LOD if frame time rises above 24ms
+        if (!isSoftwareGl && propsRef.current.graphicsQuality === 'auto') {
+          if (ftMs > 24) {
+            if (autoDprCap > 1.05) {
+              autoDprCap = Math.max(1.0, Math.round((autoDprCap - 0.25) * 4) / 4);
+            } else if (autoLodLevel < 2) {
+              autoLodLevel = (autoLodLevel + 1) as LodLevel;
+            }
+          } else if (ftMs < 14 && fpsVal >= 58) {
+            if (autoLodLevel > 0) {
+              autoLodLevel = (autoLodLevel - 1) as LodLevel;
+            } else if (autoDprCap < Math.min(window.devicePixelRatio || 1, 2.0)) {
+              autoDprCap = Math.min(window.devicePixelRatio || 1, Math.min(2.0, autoDprCap + 0.25));
+            }
+          }
+        }
+
         propsRef.current.onPerfMetrics?.({
-          fps: Math.round((perfFrames * 1000) / elapsed),
-          frameTimeMs: Math.round((elapsed / Math.max(1, perfFrames)) * 10) / 10,
+          fps: fpsVal,
+          frameTimeMs: ftMs,
           drawCalls: renderer.info.render.calls,
           triangles: renderer.info.render.triangles,
           textures: renderer.info.memory.textures,
@@ -781,11 +968,13 @@ export function AudioStage3D({
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       window.removeEventListener('resize', handleResize);
+      window.removeEventListener('keydown', handleKeyDown);
       controls.removeEventListener('start', onControlStart);
       controls.dispose();
       renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
       renderer.domElement.removeEventListener('pointerup', handlePointerUp);
       renderer.domElement.removeEventListener('pointermove', handlePointerMove);
+      renderer.domElement.removeEventListener('pointerleave', handlePointerLeave);
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
 
@@ -794,6 +983,8 @@ export function AudioStage3D({
         entry.rig.dispose();
       }
       rigs.clear();
+      if (studioGlbRoot) scene.remove(studioGlbRoot);
+      studioGlbDispose?.();
 
       textures.dispose();
       waveTexture.dispose();
@@ -922,7 +1113,37 @@ export function AudioStage3D({
         </div>
       )}
 
-      {/* Subtle "Toàn cảnh" Reset View Pill when camera has orbited or zoomed onto a speaker */}
+      {/* Subtle Non-Blocking Blender GLB Loading Progress Pill */}
+      {assetProgress < 0.99 && (
+        <div className="pointer-events-none absolute top-16 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded-full bg-[#15181E]/90 border border-white/10 text-[11px] text-[#E8E5DE] flex items-center gap-2 shadow-lg">
+          <span className="w-2 h-2 rounded-full bg-[#FFB55C] animate-pulse" />
+          <span>Đang tải mô hình 3D... {Math.round(assetProgress * 100)}%</span>
+        </div>
+      )}
+
+      {/* Hover Tooltip Showing Speaker Name & Real Connection Status (Section 14) */}
+      {hoveredSpeaker && !measuringPaused && (() => {
+        const sp = speakers.find((s) => s.id === hoveredSpeaker.id);
+        if (!sp) return null;
+        const cleanName = (sp.customName || sp.name).replace(' (Demo)', '').replace(' (Xem trước 3D)', '');
+        const offline = sp.status === 'DISCONNECTED' || sp.status === 'ERROR';
+        return (
+          <div
+            style={{ left: `${hoveredSpeaker.x}px`, top: `${hoveredSpeaker.y}px` }}
+            className="pointer-events-none absolute -translate-x-1/2 -translate-y-full z-20 px-3 py-1.5 rounded-xl bg-[#13161C]/94 border border-white/12 shadow-xl backdrop-blur-sm whitespace-nowrap"
+          >
+            <div className="text-xs font-semibold text-[#F5F2EB]">{cleanName}</div>
+            <div className="flex items-center gap-1.5 text-[10px] text-[#A9B0BE] mt-0.5">
+              <span className={`w-1.5 h-1.5 rounded-full ${offline ? 'bg-red-400' : 'bg-[#34D399]'}`} />
+              <span>{HOVER_STATUS_VI[sp.status]}</span>
+              <span className="opacity-50">·</span>
+              <span>Nhấn để xem chi tiết</span>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Subtle "Toàn cảnh (ESC)" Reset View Pill when camera has orbited or zoomed onto a speaker */}
       {(cameraMoved || selectedSpeakerId) && !measuringPaused && (
         <button
           type="button"
@@ -930,7 +1151,8 @@ export function AudioStage3D({
           className="absolute top-16 left-5 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#1A1E24]/90 hover:bg-white/14 border border-white/12 text-xs text-[#F5F2EB] transition-colors"
         >
           <RotateCcw className="w-3.5 h-3.5 text-[#FFB55C]" />
-          Toàn cảnh
+          <span>Toàn cảnh</span>
+          <span className="text-[10px] text-[#A9B0BE] font-mono ml-0.5">ESC</span>
         </button>
       )}
     </div>

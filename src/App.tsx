@@ -1144,7 +1144,7 @@ export default function App() {
       }));
       return applyStageLayoutToSpeakers([...prev, ...newOnes]);
     });
-    showToast('Đã thêm 3 mô hình loa Demo (JBL, Marshall, Sony) lên sân khấu 3D.');
+    showToast('Đã mở chế độ xem trước 3D (Sony SRS-XP500 & Bose SoundLink Flex SE).');
   }, [showToast]);
 
   const handleUpdateSpeaker = useCallback(
@@ -1850,12 +1850,12 @@ export default function App() {
         </div>
       )}
 
-      {/* Explicit Preview 3D Notice Banner when Demo speakers are active (never fakes real connection!) */}
-      {speakers.some((s) => s.isDemo) && (
-        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-20 px-3.5 py-1.5 rounded-full bg-[#1A1E24]/95 border border-[#FFB55C]/35 text-[11px] text-[#F5F2EB] flex items-center gap-2.5 shadow-lg max-w-[92vw]">
+      {/* Explicit Preview 3D Notice Banner when Demo speakers are active (never overlaps Sony handle or fakes connection!) */}
+      {speakers.some((s) => s.isDemo) && !selectedSpeaker && (
+        <div className="absolute top-[62px] right-5 z-20 px-3 py-1.5 rounded-full bg-[#15181E]/92 border border-[#FFB55C]/35 text-[11px] text-[#F5F2EB] flex items-center gap-2 shadow-lg max-w-[92vw]">
           <span className="w-2 h-2 rounded-full bg-[#FFB55C] shrink-0" />
           <span className="truncate">
-            <strong>Chế độ xem trước 3D</strong> — mô hình Sony &amp; Bose minh họa (chưa kết nối loa vật lý)
+            <strong>Xem trước 3D</strong> (chưa kết nối loa vật lý)
           </span>
           <button
             type="button"
@@ -1869,7 +1869,7 @@ export default function App() {
 
       {/* Empty Stage Minimal CTA (disappears once >= 1 speaker is added) */}
       {speakers.length === 0 && (
-        <div className="absolute inset-x-0 bottom-[188px] sm:bottom-[178px] z-10 flex flex-col items-center justify-center px-4 pointer-events-none">
+        <div className="absolute inset-x-0 bottom-[262px] sm:bottom-[218px] z-20 flex flex-col items-center justify-center px-4 pointer-events-none">
           <p className={`text-xs sm:text-sm mb-3 text-center ${topMutedClass}`}>
             Mở YouTube hoặc thư viện FLAC, sau đó thêm loa thật hoặc bật chế độ xem trước 3D Sony &amp; Bose.
           </p>
@@ -2474,12 +2474,12 @@ export default function App() {
         </div>
       </div>
 
-      {/* Subtle transient toast */}
+      {/* Subtle transient toast (positioned cleanly below status/preview banner!) */}
       {toast && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-[#13161C]/95 border border-white/12 text-xs text-[#F4F4F6] shadow-xl max-w-[90vw] text-center"
+          className="fixed top-[108px] left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-[#13161C]/95 border border-white/12 text-xs text-[#F4F4F6] shadow-xl max-w-[90vw] text-center"
         >
           {toast}
         </div>

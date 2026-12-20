@@ -9,3 +9,10 @@ obj/
 *.log
 .env*
 !.env.example
+# Large binary Blender master scenes & local raw PNG renders/textures stay local (reproducible via assets/scripts/blender/*.py)
+assets/blender/*.blend
+assets/blender/*.blend1
+assets/blender/*.blend2
+assets/references/
+assets/textures/
+assets/renders/

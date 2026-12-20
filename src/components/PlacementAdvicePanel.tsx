@@ -7,6 +7,7 @@ import {
   ShieldAlert,
   Sparkles,
   Trash2,
+  Undo2,
 } from 'lucide-react';
 import type { RoomProfileV3 } from '../audio/v3DspPlanner';
 import {
@@ -24,7 +25,7 @@ import {
   validatePlacementAdvice,
   type RoomLayoutInput,
 } from '../audio/placementAdvisor';
-import { RoomDesigner3D } from '../stage/RoomDesigner3D';
+import { RoomDesigner3D, type RoomFurniturePreset } from '../stage/RoomDesigner3D';
 
 interface PlacementAdvicePanelProps {
   profile: RoomProfileV3 | null;
@@ -100,10 +101,75 @@ export function PlacementAdvicePanel({
   onOpenCkeySettings,
 }: PlacementAdvicePanelProps) {
   const [layout, setLayout] = useState<RoomLayoutInput>(loadSavedLayout);
+  const [layoutHistory, setLayoutHistory] = useState<RoomLayoutInput[]>([]);
+  const [roomPreset, setRoomPreset] = useState<RoomFurniturePreset>('living');
   const [viewMode, setViewMode] = useState<'3d' | 'top'>('3d');
   const [draggingNode, setDraggingNode] = useState<'sony' | 'bose' | 'seat' | null>(null);
   const [showOptions, setShowOptions] = useState(false);
   const [dismissedMove, setDismissedMove] = useState(false);
+
+  const updateLayoutWithHistory = useCallback(
+    (updater: RoomLayoutInput | ((prev: RoomLayoutInput) => RoomLayoutInput)) => {
+      setLayout((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        setLayoutHistory((hist) => {
+          const last = hist[hist.length - 1];
+          if (
+            last &&
+            last.sony.x === prev.sony.x &&
+            last.sony.y === prev.sony.y &&
+            last.bose.x === prev.bose.x &&
+            last.bose.y === prev.bose.y &&
+            last.seat.x === prev.seat.x &&
+            last.seat.y === prev.seat.y &&
+            last.widthM === prev.widthM &&
+            last.lengthM === prev.lengthM
+          ) {
+            return hist;
+          }
+          return [...hist.slice(-14), prev];
+        });
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleUndoLayout = useCallback(() => {
+    setLayoutHistory((hist) => {
+      if (hist.length === 0) return hist;
+      const prev = hist[hist.length - 1];
+      setLayout(prev);
+      return hist.slice(0, -1);
+    });
+  }, []);
+
+  // Truthful live wall & inter-speaker distances (ONLY computed when user enters real room dimensions!)
+  const realDistances = useMemo(() => {
+    if (!layout.hasDimensions || !layout.widthM || !layout.lengthM) return null;
+    const w = layout.widthM;
+    const l = layout.lengthM;
+    const sonyWallM = Math.min(
+      layout.sony.x * w,
+      (1 - layout.sony.x) * w,
+      layout.sony.y * l,
+      (1 - layout.sony.y) * l,
+    );
+    const boseWallM = Math.min(
+      layout.bose.x * w,
+      (1 - layout.bose.x) * w,
+      layout.bose.y * l,
+      (1 - layout.bose.y) * l,
+    );
+    const dx = (layout.sony.x - layout.bose.x) * w;
+    const dy = (layout.sony.y - layout.bose.y) * l;
+    const pairSpanM = Math.hypot(dx, dy);
+    return {
+      sonyWallCm: Math.round(sonyWallM * 100),
+      boseWallCm: Math.round(boseWallM * 100),
+      pairSpanM: Math.round(pairSpanM * 100) / 100,
+    };
+  }, [layout]);
 
   // Optional EXIF-stripped photo state (strictly opt-in + verified vision model)
   const [photoDataUrl, setPhotoDataUrl] = useState<string | null>(null);
@@ -276,23 +342,58 @@ export function PlacementAdvicePanel({
       <div className="lg:col-span-7 flex flex-col gap-2.5">
         <RoomDesigner3D
           layout={layout}
-          onLayoutChange={setLayout}
+          onLayoutChange={updateLayoutWithHistory}
           ghostArrow={ghostArrow}
           nameA={nameA}
           nameB={nameB}
           viewMode={viewMode}
           onViewModeChange={setViewMode}
+          roomPreset={roomPreset}
         />
 
-        {/* Room Size / Corner Context Bar directly below 3D cutaway */}
+        {/* Room Size / Modular Furniture Preset / Undo / Live Wall Distances Bar */}
         <div className="rounded-xl bg-[#1A1E24] border border-white/8 px-3.5 py-2.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-1.5">
+              {(
+                [
+                  { id: 'living', label: 'Phòng khách' },
+                  { id: 'bedroom', label: 'Phòng ngủ' },
+                  { id: 'studio', label: 'Bàn làm việc' },
+                ] as const
+              ).map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => setRoomPreset(p.id)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors ${
+                    roomPreset === p.id
+                      ? 'bg-[#FFB55C]/18 text-[#FFB55C] border border-[#FFB55C]/40'
+                      : 'bg-white/5 text-[#A9B0BE] hover:text-white border border-transparent'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              disabled={layoutHistory.length === 0}
+              onClick={handleUndoLayout}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/6 hover:bg-white/12 disabled:opacity-40 text-[11px] text-[#E8E5DE] transition-colors"
+            >
+              <Undo2 className="w-3 h-3" />
+              Hoàn tác
+            </button>
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex flex-wrap items-center gap-3">
               <label className="inline-flex items-center gap-1.5 cursor-pointer text-[#D4D9E2]">
                 <input
                   type="checkbox"
                   checked={layout.sonyNearCorner}
-                  onChange={(e) => setLayout((p) => ({ ...p, sonyNearCorner: e.target.checked }))}
+                  onChange={(e) => updateLayoutWithHistory((p) => ({ ...p, sonyNearCorner: e.target.checked }))}
                   className="accent-[#FFB55C]"
                 />
                 <span>Sony sát góc</span>
@@ -301,7 +402,7 @@ export function PlacementAdvicePanel({
                 <input
                   type="checkbox"
                   checked={layout.boseObstructed}
-                  onChange={(e) => setLayout((p) => ({ ...p, boseObstructed: e.target.checked }))}
+                  onChange={(e) => updateLayoutWithHistory((p) => ({ ...p, boseObstructed: e.target.checked }))}
                   className="accent-[#FFB55C]"
                 />
                 <span>Bose bị che</span>
@@ -311,7 +412,7 @@ export function PlacementAdvicePanel({
                   type="checkbox"
                   checked={layout.hasDimensions}
                   onChange={(e) =>
-                    setLayout((p) => ({
+                    updateLayoutWithHistory((p) => ({
                       ...p,
                       hasDimensions: e.target.checked,
                       widthM: e.target.checked ? (p.widthM ?? 4.2) : null,
@@ -333,7 +434,7 @@ export function PlacementAdvicePanel({
                   step={0.1}
                   value={layout.widthM ?? ''}
                   onChange={(e) =>
-                    setLayout((p) => ({ ...p, widthM: e.target.value ? Number(e.target.value) : null }))
+                    updateLayoutWithHistory((p) => ({ ...p, widthM: e.target.value ? Number(e.target.value) : null }))
                   }
                   aria-label="Chiều rộng phòng (mét)"
                   className="w-16 rounded-lg bg-[#101216] border border-white/12 px-2 py-1 text-xs"
@@ -346,7 +447,7 @@ export function PlacementAdvicePanel({
                   step={0.1}
                   value={layout.lengthM ?? ''}
                   onChange={(e) =>
-                    setLayout((p) => ({ ...p, lengthM: e.target.value ? Number(e.target.value) : null }))
+                    updateLayoutWithHistory((p) => ({ ...p, lengthM: e.target.value ? Number(e.target.value) : null }))
                   }
                   aria-label="Chiều dài phòng (mét)"
                   className="w-16 rounded-lg bg-[#101216] border border-white/12 px-2 py-1 text-xs"
@@ -355,6 +456,17 @@ export function PlacementAdvicePanel({
               </div>
             )}
           </div>
+
+          {/* Truthful Distance Telemetry (only when real dimensions exist — never fabricated!) */}
+          {realDistances && (
+            <div className="flex flex-wrap items-center gap-3 pt-1.5 border-t border-white/6 text-[11px] font-mono text-[#B6BECA]">
+              <span>Sony cách tường: <strong className="text-[#F5F2EB]">{realDistances.sonyWallCm} cm</strong></span>
+              <span>·</span>
+              <span>Bose cách tường: <strong className="text-[#F5F2EB]">{realDistances.boseWallCm} cm</strong></span>
+              <span>·</span>
+              <span>Khoảng cách 2 loa: <strong className="text-[#FFB55C]">{realDistances.pairSpanM} m</strong></span>
+            </div>
+          )}
         </div>
       </div>
 

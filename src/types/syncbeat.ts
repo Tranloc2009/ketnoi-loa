@@ -112,6 +112,9 @@ export interface SpeakerConfig {
   isDemo?: boolean;
   /** Output level 0..1 updated from real audio routing / analyser */
   liveLevel?: number;
+  /** Optional LED accent override (e.g. Sony SRS-XP500 indirect cove illumination) */
+  ledEnabled?: boolean;
+  ledColor?: string;
 }
 
 export interface DiscoveredEndpoint {

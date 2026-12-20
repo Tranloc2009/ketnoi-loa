@@ -236,15 +236,18 @@ async def main():
       runners.append(runner)
 
     async with async_playwright() as pw:
+      launch_args = [
+        '--no-sandbox',
+        '--mute-audio',
+        '--disable-features=AudioServiceOutOfProcess',
+        '--enable-unsafe-swiftshader',
+        '--autoplay-policy=no-user-gesture-required',
+      ]
+      if os.environ.get('SYNCBEAT_FORCE_SWIFTSHADER') == '1':
+        launch_args.extend(['--disable-gpu', '--use-gl=angle', '--use-angle=swiftshader'])
       b = await pw.chromium.launch(
         channel='msedge',
-        args=[
-          '--no-sandbox',
-          '--mute-audio',
-          '--disable-features=AudioServiceOutOfProcess',
-          '--enable-unsafe-swiftshader',
-          '--autoplay-policy=no-user-gesture-required',
-        ],
+        args=launch_args,
       )
       context = await b.new_context(viewport=dict(width=1280, height=720))
       p = await context.new_page()
@@ -264,7 +267,8 @@ async def main():
       await p.add_init_script(
         'if(!localStorage.syncbeat_3d_state_v1)localStorage.syncbeat_3d_state_v1=' + json.dumps(json.dumps(dict(speakers=sp))) + ';'
       )
-      await p.goto(f'http://127.0.0.1:{UI_PORT}/?native=1')
+      nav_qs = '?native=1' if NATIVE_PORT == 48731 else f'?native=1&nativePort={NATIVE_PORT}'
+      await p.goto(f'http://127.0.0.1:{UI_PORT}/{nav_qs}')
       await p.locator('[data-native-connected="1"]').wait_for(timeout=20000)
       await p.get_by_test_id('primary-calibrate-btn').wait_for(timeout=15000)
       await p.wait_for_timeout(900)

@@ -4,8 +4,14 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { Box, LayoutGrid } from 'lucide-react';
 import type { RoomLayoutInput, TopDownPoint } from '../audio/placementAdvisor';
-import { loadClonedSpeakerGlb } from './glbLoader';
+import {
+  BLENDER_ASSET_VERSION,
+  loadClonedSceneGlb,
+  loadClonedSpeakerGlb,
+} from './glbLoader';
 import { createProceduralTextures } from './proceduralTextures';
+
+export type RoomFurniturePreset = 'living' | 'bedroom' | 'studio';
 
 interface RoomDesigner3DProps {
   layout: RoomLayoutInput;
@@ -15,6 +21,7 @@ interface RoomDesigner3DProps {
   nameB: string;
   viewMode: '3d' | 'top';
   onViewModeChange: (mode: '3d' | 'top') => void;
+  roomPreset?: RoomFurniturePreset;
 }
 
 interface FloatingTag {
@@ -153,13 +160,14 @@ export function RoomDesigner3D({
   nameB,
   viewMode,
   onViewModeChange,
+  roomPreset = 'living',
 }: RoomDesigner3DProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [tags, setTags] = useState<FloatingTag[]>([]);
   const [draggingId, setDraggingId] = useState<'sony' | 'bose' | 'seat' | null>(null);
 
-  const propsRef = useRef({ layout, onLayoutChange, ghostArrow, nameA, nameB, viewMode });
-  propsRef.current = { layout, onLayoutChange, ghostArrow, nameA, nameB, viewMode };
+  const propsRef = useRef({ layout, onLayoutChange, ghostArrow, nameA, nameB, viewMode, roomPreset });
+  propsRef.current = { layout, onLayoutChange, ghostArrow, nameA, nameB, viewMode, roomPreset };
 
   useEffect(() => {
     const container = mountRef.current;
@@ -471,19 +479,156 @@ export function RoomDesigner3D({
 
     scene.add(sonyGroup, boseGroup);
 
+    // Upgrade modular furniture asynchronously to real Blender GLB assets (/models/furniture/*.glb)!
     let disposed = false;
     const glbDisposers: Array<() => void> = [];
-    void loadClonedSpeakerGlb('sony-tower', maxAniso).then((loaded) => {
+    const furnGlbRoot = new THREE.Group();
+    scene.add(furnGlbRoot);
+
+    const mountFurnGlb = (
+      file: string,
+      target: THREE.Group | THREE.Scene,
+      pos: [number, number, number],
+      rotY = 0,
+      scale: [number, number, number] = [1, 1, 1],
+      onMounted?: () => void,
+    ) => {
+      const url = `/models/furniture/${file}?v=${BLENDER_ASSET_VERSION}`;
+      void loadClonedSceneGlb(url, {
+        normalizeBottomCenter: true,
+        maxAnisotropy: maxAniso,
+        receiveShadow: true,
+        castShadow: !isSoftwareGl,
+      }).then((loaded) => {
+        if (!loaded || disposed) {
+          loaded?.dispose();
+          return;
+        }
+        glbDisposers.push(loaded.dispose);
+        loaded.group.position.set(pos[0], pos[1], pos[2]);
+        loaded.group.rotation.y = rotY;
+        loaded.group.scale.set(scale[0], scale[1], scale[2]);
+        target.add(loaded.group);
+        onMounted?.();
+      });
+    };
+
+    // Load Blender modular furniture matching selected roomPreset ('living' | 'bedroom' | 'studio')
+    if (roomPreset === 'living') {
+      // Replace procedural sofa, credenza, lamp, side table, plant & add pleated curtains!
+      mountFurnGlb('sofa.glb', sofaGroup, [0, 0, 0], Math.PI, [1, 1, 1], () => {
+        sofaBase.visible = false;
+        sofaBack.visible = false;
+        sofaGroup.children.forEach((c) => {
+          if (c instanceof THREE.Mesh) c.visible = false;
+        });
+      });
+      mountFurnGlb(
+        'tv-credenza.glb',
+        furnGlbRoot,
+        [0.18, 0, -roomD * 0.5 + credenzaD * 0.5 + 0.06],
+        0,
+        [credenzaW / 2.28, 1, 1],
+        () => {
+          credenza.visible = false;
+        },
+      );
+      mountFurnGlb('floor-lamp.glb', furnGlbRoot, [-roomW * 0.5 + 0.52, 0, 0.62], 0, [1, 1, 1], () => {
+        lampBase.visible = false;
+        lampStem.visible = false;
+        lampShade.visible = false;
+      });
+      mountFurnGlb('side-table.glb', furnGlbRoot, [1.22, 0, 0.72], 0, [1, 1, 1], () => {
+        sideTableTop.visible = false;
+        sideTableLeg.visible = false;
+      });
+      mountFurnGlb(
+        'plant.glb',
+        furnGlbRoot,
+        [0.18 - credenzaW * 0.42, credenzaH + 0.04, -roomD * 0.5 + 0.28],
+        0,
+        [1, 1, 1],
+        () => {
+          pot.visible = false;
+        },
+      );
+      mountFurnGlb('curtains.glb', furnGlbRoot, [-roomW * 0.5 + 0.08, 0, 0], 0, [1, 1, roomD / 3.8]);
+    } else if (roomPreset === 'bedroom') {
+      credenza.visible = false;
+      tvFrame.visible = false;
+      tvScreen.visible = false;
+      pot.visible = false;
+      sideTableTop.visible = false;
+      sideTableLeg.visible = false;
+      sofaBase.visible = false;
+      sofaBack.visible = false;
+      sofaGroup.children.forEach((c) => { if (c instanceof THREE.Mesh) c.visible = false; });
+      mountFurnGlb('bed.glb', sofaGroup, [0, 0, 0], 0);
+      mountFurnGlb('cabinet.glb', furnGlbRoot, [roomW * 0.5 - 0.56, 0, -roomD * 0.5 + 0.26], 0);
+      mountFurnGlb('side-table.glb', furnGlbRoot, [-1.15, 0, 0.55], 0);
+      mountFurnGlb('floor-lamp.glb', furnGlbRoot, [-roomW * 0.5 + 0.52, 0, 0.62], 0, [1, 1, 1], () => {
+        lampBase.visible = false;
+        lampStem.visible = false;
+        lampShade.visible = false;
+      });
+      mountFurnGlb('curtains.glb', furnGlbRoot, [-roomW * 0.5 + 0.08, 0, 0], 0, [1, 1, roomD / 3.8]);
+    } else {
+      // Studio / Desk listening room preset
+      credenza.visible = false;
+      tvFrame.visible = false;
+      tvScreen.visible = false;
+      pot.visible = false;
+      sideTableTop.visible = false;
+      sideTableLeg.visible = false;
+      sofaBase.visible = false;
+      sofaBack.visible = false;
+      sofaGroup.children.forEach((c) => { if (c instanceof THREE.Mesh) c.visible = false; });
+      mountFurnGlb('desk.glb', furnGlbRoot, [0, 0, -roomD * 0.5 + 0.44], 0);
+      mountFurnGlb('chair.glb', sofaGroup, [0, 0, 0], Math.PI);
+      mountFurnGlb('acoustic-panel.glb', furnGlbRoot, [-0.85, 0.85, -roomD * 0.5 + 0.05], 0);
+      mountFurnGlb('acoustic-panel.glb', furnGlbRoot, [0.85, 0.85, -roomD * 0.5 + 0.05], 0);
+      mountFurnGlb('plant.glb', furnGlbRoot, [roomW * 0.5 - 0.42, 0, -roomD * 0.5 + 0.42], 0, [1.4, 1.4, 1.4]);
+    }
+
+    // Load real Blender 5.3 Sony XP500 & Bose Flex SE GLBs (LOD1 for crisp 60fps room view!)
+    // + Translucent 3D Ghost Speaker Models for AI Placement target preview (Section 15)!
+    const ghostSonyModel = new THREE.Group();
+    const ghostBoseModel = new THREE.Group();
+    const makeGhostClone = (src: THREE.Group, outGroup: THREE.Group) => {
+      const g = src.clone(true);
+      const ghostMat = new THREE.MeshStandardMaterial({
+        color: 0xffb55c,
+        emissive: new THREE.Color(0xff9b2e),
+        emissiveIntensity: 0.55,
+        roughness: 0.35,
+        transparent: true,
+        opacity: 0.38,
+        depthWrite: false,
+      });
+      glbDisposers.push(() => ghostMat.dispose());
+      g.traverse((n) => {
+        if (n instanceof THREE.Mesh) {
+          n.material = ghostMat;
+          n.castShadow = false;
+          n.receiveShadow = false;
+        }
+      });
+      outGroup.add(g);
+    };
+
+    void loadClonedSpeakerGlb('sony-tower', isSoftwareGl ? 2 : 1, maxAniso).then((loaded) => {
       if (!loaded || disposed) { loaded?.dispose(); return; }
       glbDisposers.push(loaded.dispose);
       sonyGroup.remove(sonyPh);
       sonyGroup.add(loaded.group);
+      makeGhostClone(loaded.group, ghostSonyModel);
     });
-    void loadClonedSpeakerGlb('bose-compact', maxAniso).then((loaded) => {
+    void loadClonedSpeakerGlb('bose-compact', isSoftwareGl ? 2 : 1, maxAniso).then((loaded) => {
       if (!loaded || disposed) { loaded?.dispose(); return; }
       glbDisposers.push(loaded.dispose);
       boseGroup.remove(bosePh);
       boseGroup.add(loaded.group);
+      makeGhostClone(loaded.group, ghostBoseModel);
     });
 
     // Shared 3D Displacement Vector Overlay: Dashed glowing amber footprint + arrow!
@@ -507,7 +652,7 @@ export function RoomDesigner3D({
       new THREE.MeshBasicMaterial({ color: 0xffb55c }),
     );
     arrowHead.rotation.x = Math.PI / 2;
-    ghostGroup.add(arrowLine, arrowHead);
+    ghostGroup.add(arrowLine, arrowHead, ghostSonyModel, ghostBoseModel);
     ghostGroup.visible = false;
     scene.add(ghostGroup);
 
@@ -586,13 +731,18 @@ export function RoomDesigner3D({
     renderer.domElement.addEventListener('pointerup', onPointerUp);
 
     const onResize = () => {
-      w = container.clientWidth || 760;
-      h = container.clientHeight || 480;
+      const nextW = container.clientWidth;
+      const nextH = container.clientHeight;
+      if (nextW < 40 || nextH < 40) return;
+      w = nextW;
+      h = nextH;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
     };
     window.addEventListener('resize', onResize);
+    const resizeObs = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null;
+    resizeObs?.observe(container);
 
     const targetCamPos = new THREE.Vector3();
     const targetLook = new THREE.Vector3();
@@ -637,22 +787,36 @@ export function RoomDesigner3D({
       sonyGroup.rotation.y = Math.atan2(seatX - sx, seatZ - sz) * 0.55;
       boseGroup.rotation.y = Math.atan2(seatX - bx, seatZ - bz) * 0.55;
 
-      // Shared 3D Displacement Vector Overlay (exact same vector as 2D blueprint!)
+      // Shared 3D Displacement Vector Overlay + Translucent 3D Ghost Speaker at recommended spot!
       if (cur.ghostArrow) {
         ghostGroup.visible = true;
         const fx = toWorldX(cur.ghostArrow.from.x);
         const fz = toWorldZ(cur.ghostArrow.from.y);
         const tx = toWorldX(cur.ghostArrow.to.x);
         const tz = toWorldZ(cur.ghostArrow.to.y);
-        ghostFootprint.position.set(tx, 0, tz);
+        const ghostOnCredenza =
+          cur.ghostArrow.speaker === 'bose' &&
+          cur.roomPreset === 'living' &&
+          tx >= 0.18 - credenzaW * 0.5 &&
+          tx <= 0.18 + credenzaW * 0.5 &&
+          tz <= -roomD * 0.5 + credenzaD + 0.25;
+        const gy = ghostOnCredenza ? credenzaH + 0.06 : 0;
+
+        ghostFootprint.position.set(tx, gy, tz);
+        ghostSonyModel.visible = cur.ghostArrow.speaker === 'sony';
+        ghostBoseModel.visible = cur.ghostArrow.speaker === 'bose';
+        ghostSonyModel.position.set(tx, gy, tz);
+        ghostSonyModel.rotation.y = Math.atan2(seatX - tx, seatZ - tz) * 0.55;
+        ghostBoseModel.position.set(tx, gy, tz);
+        ghostBoseModel.rotation.y = Math.atan2(seatX - tx, seatZ - tz) * 0.55;
 
         const posAttr = arrowLineGeo.attributes.position as THREE.BufferAttribute;
-        posAttr.setXYZ(0, fx, 0.05, fz);
-        posAttr.setXYZ(1, tx, 0.05, tz);
+        posAttr.setXYZ(0, fx, gy + 0.05, fz);
+        posAttr.setXYZ(1, tx, gy + 0.05, tz);
         posAttr.needsUpdate = true;
 
-        arrowHead.position.set(tx, 0.05, tz);
-        arrowHead.lookAt(tx + (tx - fx), 0.05, tz + (tz - fz));
+        arrowHead.position.set(tx, gy + 0.05, tz);
+        arrowHead.lookAt(tx + (tx - fx), gy + 0.05, tz + (tz - fz));
       } else {
         ghostGroup.visible = false;
       }
@@ -710,6 +874,7 @@ export function RoomDesigner3D({
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       window.removeEventListener('resize', onResize);
+      resizeObs?.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
@@ -722,8 +887,8 @@ export function RoomDesigner3D({
       envTarget?.dispose();
       renderer.dispose();
     };
-    // Re-init cleanly if room real dimensions change
-  }, [layout.hasDimensions, layout.widthM, layout.lengthM]);
+    // Re-init cleanly if room real dimensions or modular furniture preset change
+  }, [layout.hasDimensions, layout.widthM, layout.lengthM, roomPreset]);
 
   return (
     <div className="relative w-full h-[320px] sm:h-[380px] rounded-2xl overflow-hidden bg-[#131417] border border-white/10" data-testid="room-designer-3d">

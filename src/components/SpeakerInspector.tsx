@@ -340,6 +340,52 @@ export function SpeakerInspector({
           </button>
         </div>
 
+        {/* Sony Ambient Indirect LED Control (Section 06G: default amber gold, toggleable & customizable) */}
+        {speaker.assetId === 'sony-tower' && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className={mutedText}>Đèn viền khuếch tán</span>
+              <button
+                type="button"
+                onClick={() => onUpdate(speaker.id, { ledEnabled: !(speaker.ledEnabled ?? true) })}
+                className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors ${
+                  (speaker.ledEnabled ?? true)
+                    ? 'bg-[#E89A3C]/20 text-[#FFB55C] border border-[#FFB55C]/35'
+                    : subtleBtn
+                }`}
+              >
+                {(speaker.ledEnabled ?? true) ? 'Đang bật' : 'Đã tắt'}
+              </button>
+            </div>
+            {(speaker.ledEnabled ?? true) && (
+              <div className="flex items-center gap-2">
+                {[
+                  { label: 'Vàng hổ phách', hex: '#ff8c1a' },
+                  { label: 'Champagne', hex: '#f4c675' },
+                  { label: 'Trắng ấm', hex: '#ffe5bf' },
+                  { label: 'Xanh studio', hex: '#52b4ff' },
+                  { label: 'Đỏ ruby', hex: '#e84d4d' },
+                ].map((sw) => {
+                  const active = (speaker.ledColor || '#ff8c1a').toLowerCase() === sw.hex;
+                  return (
+                    <button
+                      key={sw.hex}
+                      type="button"
+                      title={sw.label}
+                      aria-label={`Màu đèn ${sw.label}`}
+                      onClick={() => onUpdate(speaker.id, { ledColor: sw.hex, ledEnabled: true })}
+                      className={`w-6 h-6 rounded-full border-2 transition-transform ${
+                        active ? 'border-white scale-110' : 'border-white/15 hover:scale-105'
+                      }`}
+                      style={{ backgroundColor: sw.hex }}
+                    />
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Actions */}
         <div className={`flex items-center gap-2 pt-2 border-t ${dividerClass}`}>
           <button
