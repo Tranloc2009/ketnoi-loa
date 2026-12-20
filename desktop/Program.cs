@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Windows.Forms;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -110,7 +111,17 @@ internal sealed class SyncBeatTrayContext : ApplicationContext
             var host = builder.Build();
             PhoneLink.Map(host);
             host.UseDefaultFiles();
-            host.UseStaticFiles();
+            var contentTypes = new FileExtensionContentTypeProvider();
+            contentTypes.Mappings[".glb"] = "model/gltf-binary";
+            contentTypes.Mappings[".gltf"] = "model/gltf+json";
+            contentTypes.Mappings[".bin"] = "application/octet-stream";
+            contentTypes.Mappings[".ktx2"] = "image/ktx2";
+            contentTypes.Mappings[".webp"] = "image/webp";
+            contentTypes.Mappings[".wasm"] = "application/wasm";
+            host.UseStaticFiles(new StaticFileOptions
+            {
+                ContentTypeProvider = contentTypes,
+            });
             host.MapFallbackToFile("index.html");
             _webHost = host;
 

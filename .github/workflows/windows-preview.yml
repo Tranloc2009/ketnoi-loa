@@ -139,7 +139,12 @@ jobs:
             $state=Invoke-RestMethod "$ui/phone/status" -Method Post -Headers $headers
             if($state.reportV3.delta -ne 65 -or $state.reportV3.relativeLevelDb -ne 4.2){throw 'v3 room reading not delivered'}
             $null=Invoke-WebRequest "$ui/phone/close" -Method Post -Headers $headers
-            Write-Host 'PASS: QR link, phone page, worker, renew, arm v3, report-v3, close'
+            foreach ($glb in @('/models/speakers/sony-xp500/sony-xp500-lod0.glb','/models/speakers/bose-flex-se/bose-flex-se-lod0.glb','/models/studio/syncbeat-studio.glb','/models/studio/speaker-pedestal.glb','/models/environment/listening-room.glb')) {
+              $gres = Invoke-WebRequest "$ui$glb" -UseBasicParsing
+              if ($gres.StatusCode -ne 200 -or $gres.Headers['Content-Type'] -notmatch 'model/gltf-binary') { throw "GLB static serving failed for $glb ($($gres.StatusCode) $($gres.Headers['Content-Type']))" }
+              if ([System.Text.Encoding]::ASCII.GetString($gres.Content, 0, 4) -ne 'glTF') { throw "GLB header invalid for $glb" }
+            }
+            Write-Host 'PASS: QR link, phone page, worker, renew, arm v3, report-v3, close, and GLB model/gltf-binary static serving'
           } finally { if(!$app.HasExited){Stop-Process -Id $app.Id -Force} }
       - name: Add quick start guide and checksum manifest
         shell: pwsh
