@@ -11,7 +11,9 @@ import { matchSpeakerAsset } from './speakerRegistry';
  * or Bose SoundLink Flex SE, but had legacy fallback assetIds (e.g. harman-dome / marshall-amp / sony-ult)
  * persisted in localStorage before the dedicated Blender 3D models existed.
  */
-export function migratePersistedSpeakerAsset(sp: SpeakerConfig): SpeakerConfig {
+export function migratePersistedSpeakerAsset<
+  T extends Pick<SpeakerConfig, 'name' | 'customName' | 'brand' | 'model' | 'assetId' | 'assetManualOverride'>,
+>(sp: T): T {
   if (sp.assetManualOverride) return sp;
   const probe = `${sp.name || ''} ${sp.customName || ''} ${sp.brand || ''} ${sp.model || ''}`;
   const matched = matchSpeakerAsset(probe);
