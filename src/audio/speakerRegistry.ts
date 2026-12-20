@@ -160,24 +160,17 @@ export const DEMO_SPEAKER_SEEDS: Array<{
   connectionType: 'demo';
 }> = [
   {
-    name: 'JBL Charge 5 (Demo)',
-    brand: 'JBL',
-    model: 'Charge 5',
-    assetId: 'jbl-cylindrical',
-    connectionType: 'demo',
-  },
-  {
-    name: 'Marshall Emberton II (Demo)',
-    brand: 'Marshall',
-    model: 'Emberton II',
-    assetId: 'marshall-amp',
-    connectionType: 'demo',
-  },
-  {
-    name: 'Sony ULT Field 1 (Demo)',
+    name: 'Sony SRS-XP500 (Xem trước 3D)',
     brand: 'Sony',
-    model: 'ULT Field 1',
-    assetId: 'sony-ult',
+    model: 'SRS-XP500',
+    assetId: 'sony-tower',
+    connectionType: 'demo',
+  },
+  {
+    name: 'Bose SoundLink Flex SE (Xem trước 3D)',
+    brand: 'Bose',
+    model: 'SoundLink Flex SE',
+    assetId: 'bose-compact',
     connectionType: 'demo',
   },
 ];

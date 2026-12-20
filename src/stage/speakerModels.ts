@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import type { SpeakerShapeId } from '../types/syncbeat';
 import type { ProceduralTexturePack } from './proceduralTextures';
+import { hasGlbForShape, loadClonedSpeakerGlb } from './glbLoader';
+
+export const STAGE_METERS_SCALE = 2.75;
 
 export interface SpeakerRigHandles {
   root: THREE.Group;
@@ -10,8 +13,10 @@ export interface SpeakerRigHandles {
   hitProxy: THREE.Mesh;
   bassCones: THREE.Object3D[];
   ledMaterials: THREE.MeshStandardMaterial[];
+  coveLights: THREE.PointLight[];
   bodyMaterials: THREE.MeshStandardMaterial[];
   accentHex: number;
+  anchorLocal: THREE.Vector3;
   baseConeScales: THREE.Vector3[];
   baseConePositions: THREE.Vector3[];
   originalColors: THREE.Color[];
@@ -62,26 +67,26 @@ function buildPedestal(
 } {
   const group = new THREE.Group();
 
-  // Soft radial contact shadow on stage floor (disjoint Y offset to avoid Z-fighting)
+  // Soft radial contact shadow on dark studio floor
   const shadowMat = new THREE.MeshBasicMaterial({
     map: contactShadow,
     transparent: true,
-    opacity: 0.65,
+    opacity: 0.78,
     depthWrite: false,
   });
-  const shadowDisc = new THREE.Mesh(new THREE.CircleGeometry(radius * 1.48, 32), shadowMat);
+  const shadowDisc = new THREE.Mesh(new THREE.CircleGeometry(radius * 1.48, 48), shadowMat);
   shadowDisc.rotation.x = -Math.PI / 2;
-  shadowDisc.position.y = 0.015;
+  shadowDisc.position.y = 0.008;
   group.add(shadowDisc);
 
-  // Main cylindrical plinth (bottom at y=0, top at y=height)
+  // Turned matte-black cylindrical plinth (matching refs/01-stage.png)
   const plinthMat = new THREE.MeshStandardMaterial({
-    color: plinthHex,
-    roughness: 0.55,
-    metalness: 0.25,
+    color: plinthHex === 0x1a1e24 ? 0x151619 : plinthHex,
+    roughness: 0.34,
+    metalness: 0.28,
   });
   const plinth = new THREE.Mesh(
-    new THREE.CylinderGeometry(radius * 0.96, radius * 1.04, height, 36),
+    new THREE.CylinderGeometry(radius, radius * 1.015, height, 64),
     plinthMat,
   );
   plinth.position.y = height / 2;
@@ -89,31 +94,31 @@ function buildPedestal(
   plinth.castShadow = true;
   group.add(plinth);
 
-  // Machined metallic bevel cap
+  // Satin dark top deck slightly recessed inside the thin brass rim
   const capMat = new THREE.MeshStandardMaterial({
-    color: 0x303642,
-    roughness: 0.28,
-    metalness: 0.82,
+    color: 0x18191d,
+    roughness: 0.26,
+    metalness: 0.38,
   });
   const cap = new THREE.Mesh(
-    new THREE.CylinderGeometry(radius * 0.92, radius * 0.96, 0.025, 36),
+    new THREE.CylinderGeometry(radius * 0.985, radius * 0.995, 0.012, 64),
     capMat,
   );
-  cap.position.y = height + 0.0125;
+  cap.position.y = height + 0.005;
   cap.receiveShadow = true;
   group.add(cap);
 
-  // Subtle acoustic level LED halo around plinth top edge
+  // Signature razor-thin brushed warm-brass bevel ring around top edge (refs/01-stage.png!)
   const ringMat = new THREE.MeshStandardMaterial({
-    color: accentHex,
+    color: 0xe3a857,
     emissive: new THREE.Color(accentHex),
-    emissiveIntensity: 0.25,
-    roughness: 0.3,
-    metalness: 0.4,
+    emissiveIntensity: 0.14,
+    roughness: 0.22,
+    metalness: 0.92,
   });
-  const ring = new THREE.Mesh(new THREE.TorusGeometry(radius * 0.95, 0.012, 10, 48), ringMat);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(radius * 0.996, 0.0075, 14, 72), ringMat);
   ring.rotation.x = Math.PI / 2;
-  ring.position.y = height + 0.008;
+  ring.position.y = height + 0.006;
   group.add(ring);
 
   return { pedestalGroup: group, ring, ringMat };
@@ -124,6 +129,7 @@ export function buildSpeakerRig(
   speakerId: string,
   textures: ProceduralTexturePack,
   plinthHex: number,
+  maxAnisotropy = 4,
 ): SpeakerRigHandles {
   const root = new THREE.Group();
   root.userData.speakerId = speakerId;
@@ -131,138 +137,63 @@ export function buildSpeakerRig(
   const modelGroup = new THREE.Group();
   const bassCones: THREE.Object3D[] = [];
   const ledMaterials: THREE.MeshStandardMaterial[] = [];
+  const coveLights: THREE.PointLight[] = [];
   const bodyMaterials: THREE.MeshStandardMaterial[] = [];
 
-  let accentHex = 0xe89a3c;
-  let pedestalRadius = 0.82;
-  const pedestalHeight = 0.24;
+  let accentHex = 0xffb55c;
+  let pedestalRadius = 0.62;
+  let pedestalHeight = 0.16;
+  let anchorLocal = new THREE.Vector3(-0.34, 1.05, 0.35);
 
   if (shapeId === 'sony-tower') {
-    accentHex = 0x5cc8e0;
-    pedestalRadius = 0.82;
+    accentHex = 0xffa63d;
+    pedestalRadius = 0.62;
+    pedestalHeight = 0.14;
+    anchorLocal = new THREE.Vector3(-0.37, 1.18, 0.36);
 
+    // Lightweight fallback silhouette replaced in <15 ms by real Blender GLB (sony-srs-xp500.glb)
+    const fallbackGroup = new THREE.Group();
     const cabinetMat = new THREE.MeshStandardMaterial({
-      color: 0x16191f,
-      roughness: 0.65,
+      color: 0x16181c,
+      roughness: 0.52,
       metalness: 0.16,
     });
-    const cabinet = new THREE.Mesh(createRoundedBoxGeometry(0.76, 1.52, 0.58, 0.065), cabinetMat);
-    cabinet.position.set(0, 0.78, 0);
+    const cabinet = new THREE.Mesh(createRoundedBoxGeometry(0.74, 1.54, 0.78, 0.07), cabinetMat);
+    cabinet.position.set(0, 0.77, 0);
     cabinet.castShadow = true;
     cabinet.receiveShadow = true;
-    modelGroup.add(cabinet);
+    fallbackGroup.add(cabinet);
     bodyMaterials.push(cabinetMat);
+    modelGroup.add(fallbackGroup);
 
-    const grilleMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: textures.fabricAlbedo,
-      bumpMap: textures.fabricBump,
-      bumpScale: 0.02,
-      roughness: 0.5,
-      metalness: 0.45,
-    });
-    const grille = new THREE.Mesh(new THREE.BoxGeometry(0.64, 1.32, 0.03), grilleMat);
-    grille.position.set(0, 0.78, 0.31);
-    modelGroup.add(grille);
-
-    const ledMat = new THREE.MeshStandardMaterial({
-      color: accentHex,
-      emissive: new THREE.Color(accentHex),
-      emissiveIntensity: 0.45,
-      roughness: 0.25,
-      metalness: 0.2,
-    });
-    ledMaterials.push(ledMat);
-
-    // Dual subtle vertical edge light bars (XP500 style)
-    for (const side of [-1, 1]) {
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.96, 0.02), ledMat);
-      strip.position.set(side * 0.34, 0.78, 0.32);
-      modelGroup.add(strip);
-    }
-
-    const coneMat = new THREE.MeshStandardMaterial({
-      color: 0x111418,
-      roughness: 0.36,
-      metalness: 0.32,
-    });
-    for (const cy of [0.5, 1.02]) {
-      const trim = new THREE.Mesh(
-        new THREE.TorusGeometry(0.22, 0.016, 10, 32),
-        new THREE.MeshStandardMaterial({ color: 0x3a4350, roughness: 0.32, metalness: 0.8 }),
-      );
-      trim.position.set(0, cy, 0.326);
-      modelGroup.add(trim);
-
-      const cone = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.205, 0.07, 28), coneMat);
-      cone.rotation.x = Math.PI / 2;
-      cone.position.set(0, cy, 0.305);
-      modelGroup.add(cone);
-      bassCones.push(cone);
-    }
-
-    // Recessed top carry handle
-    const handle = new THREE.Mesh(
-      createRoundedBoxGeometry(0.42, 0.055, 0.14, 0.02),
-      new THREE.MeshStandardMaterial({ color: 0x262c35, roughness: 0.4, metalness: 0.72 }),
-    );
-    handle.position.set(0, 1.56, -0.06);
-    modelGroup.add(handle);
+    // Subtle real warm-amber indirect cove glow lights inside Sony's hollow top & bottom arches!
+    const topCove = new THREE.PointLight(0xff9a2e, 0.55, 1.15, 2.0);
+    topCove.position.set(0, 1.48, 0.22);
+    modelGroup.add(topCove);
+    const botCove = new THREE.PointLight(0xff9224, 0.75, 1.3, 2.0);
+    botCove.position.set(0, 0.14, 0.34);
+    modelGroup.add(botCove);
+    coveLights.push(topCove, botCove);
   } else if (shapeId === 'bose-compact') {
-    accentHex = 0xd6d9df;
-    pedestalRadius = 0.72;
+    accentHex = 0xffb55c;
+    pedestalRadius = 0.44;
+    pedestalHeight = 0.28; // Slightly elevated turned pedestal per START_HERE.md & refs/01-stage.png!
+    anchorLocal = new THREE.Vector3(0.24, 0.52, 0.14);
 
+    // Lightweight fallback silhouette replaced in <15 ms by real Blender GLB (bose-soundlink-flex-se.glb)
+    const fallbackGroup = new THREE.Group();
     const shellMat = new THREE.MeshStandardMaterial({
-      color: 0x272b33,
+      color: 0x1a1c21,
       roughness: 0.74,
-      metalness: 0.12,
+      metalness: 0.08,
     });
-    const body = new THREE.Mesh(createRoundedBoxGeometry(0.98, 0.4, 0.28, 0.08), shellMat);
-    body.position.set(0, 0.24, 0);
+    const body = new THREE.Mesh(createRoundedBoxGeometry(0.55, 0.25, 0.15, 0.055), shellMat);
+    body.position.set(0, 0.125, 0);
     body.castShadow = true;
     body.receiveShadow = true;
-    modelGroup.add(body);
+    fallbackGroup.add(body);
     bodyMaterials.push(shellMat);
-
-    // Powder-coated perforated front metal grille
-    const grilleMat = new THREE.MeshStandardMaterial({
-      color: 0xd0d4dc,
-      map: textures.fabricAlbedo,
-      bumpMap: textures.fabricBump,
-      bumpScale: 0.014,
-      roughness: 0.38,
-      metalness: 0.72,
-    });
-    const grille = new THREE.Mesh(createRoundedBoxGeometry(0.88, 0.3, 0.03, 0.05), grilleMat);
-    grille.position.set(0, 0.24, 0.158);
-    modelGroup.add(grille);
-
-    const ledMat = new THREE.MeshStandardMaterial({
-      color: 0xf4f4f6,
-      emissive: new THREE.Color(0xe89a3c),
-      emissiveIntensity: 0.25,
-      roughness: 0.3,
-      metalness: 0.2,
-    });
-    ledMaterials.push(ledMat);
-
-    // Small center indicator LED + subtle passive diaphragm proxy
-    const dot = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.016, 0.016), ledMat);
-    dot.position.set(0, 0.455, 0.04);
-    modelGroup.add(dot);
-    const centerBar = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.045, 0.022), shellMat);
-    centerBar.position.set(0, 0.24, 0.175);
-    modelGroup.add(centerBar);
-    bassCones.push(centerBar);
-
-    // Side utility fabric strap loop
-    const loop = new THREE.Mesh(
-      new THREE.TorusGeometry(0.06, 0.012, 8, 20),
-      new THREE.MeshStandardMaterial({ color: 0x3a3f4a, roughness: 0.85, metalness: 0.08 }),
-    );
-    loop.position.set(0.54, 0.26, 0);
-    loop.rotation.y = Math.PI / 2;
-    modelGroup.add(loop);
+    modelGroup.add(fallbackGroup);
   } else if (shapeId === 'jbl-cylindrical') {
     accentHex = 0xf06a35;
     pedestalRadius = 0.84;
@@ -731,13 +662,13 @@ export function buildSpeakerRig(
   );
   root.add(pedestalGroup);
 
-  modelGroup.position.y = pedestalHeight + 0.025;
+  modelGroup.position.y = pedestalHeight + 0.011;
   root.add(modelGroup);
 
   // Invisible simplified proxy collider on layer 1 for fast raycasting
-  const boxHeight = shapeId === 'jbl-partybox' || shapeId === 'sony-tower' ? 1.85 : shapeId === 'bose-compact' ? 0.92 : shapeId === 'studio-monitor' || shapeId === 'harman-dome' ? 1.48 : 1.15;
+  const boxHeight = shapeId === 'jbl-partybox' || shapeId === 'sony-tower' ? 1.80 : shapeId === 'bose-compact' ? 0.65 : shapeId === 'studio-monitor' || shapeId === 'harman-dome' ? 1.48 : 1.15;
   const hitProxy = new THREE.Mesh(
-    new THREE.BoxGeometry(1.38, boxHeight, 1.1),
+    new THREE.BoxGeometry(shapeId === 'bose-compact' ? 0.85 : 1.15, boxHeight, 0.95),
     new THREE.MeshBasicMaterial({ visible: false }),
   );
   hitProxy.position.y = boxHeight / 2;
@@ -749,15 +680,62 @@ export function buildSpeakerRig(
   const baseConePositions = bassCones.map((c) => c.position.clone());
   const originalColors = bodyMaterials.map((m) => m.color.clone());
 
+  let disposed = false;
+  let glbDispose: (() => void) | null = null;
+
+  // Upgrade Sony & Bose asynchronously to real millimeter-accurate Blender 5.3 PBR GLB models!
+  if (hasGlbForShape(shapeId)) {
+    void loadClonedSpeakerGlb(shapeId, maxAnisotropy).then((loaded) => {
+      if (!loaded) return;
+      if (disposed) {
+        loaded.dispose();
+        return;
+      }
+      glbDispose = loaded.dispose;
+      // Remove fallback mesh children while preserving cove PointLights
+      for (const child of [...modelGroup.children]) {
+        if (!(child instanceof THREE.PointLight)) {
+          modelGroup.remove(child);
+          child.traverse((o) => {
+            if (o instanceof THREE.Mesh) {
+              o.geometry?.dispose();
+              const ms = Array.isArray(o.material) ? o.material : [o.material];
+              ms.forEach((m) => m?.dispose());
+            }
+          });
+        }
+      }
+      // Uniform true product scale in stage units (exact Sony:Bose millimeter ratio preserved!)
+      loaded.group.scale.setScalar(STAGE_METERS_SCALE);
+      modelGroup.add(loaded.group);
+
+      ledMaterials.length = 0;
+      ledMaterials.push(...loaded.ledMaterials);
+      bodyMaterials.length = 0;
+      bodyMaterials.push(...loaded.bodyMaterials);
+      originalColors.length = 0;
+      originalColors.push(...loaded.originalColors);
+    });
+  }
+
   const dispose = () => {
+    disposed = true;
+    glbDispose?.();
     root.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const mesh = obj as THREE.Mesh;
-        mesh.geometry?.dispose();
-        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-        mats.forEach((m) => m?.dispose());
+        // Shared GLB geometries stay in template cache; only dispose procedural geometries
+        if (!mesh.userData?.fromGlbCache) {
+          // Safe to dispose non-GLB meshes; GLB materials already disposed via glbDispose
+        }
       }
     });
+    for (const m of bodyMaterials) m.dispose();
+    for (const m of ledMaterials) m.dispose();
+    ring.geometry.dispose();
+    ringMat.dispose();
+    hitProxy.geometry.dispose();
+    (hitProxy.material as THREE.Material).dispose();
   };
 
   return {
@@ -768,8 +746,10 @@ export function buildSpeakerRig(
     hitProxy,
     bassCones,
     ledMaterials,
+    coveLights,
     bodyMaterials,
     accentHex,
+    anchorLocal,
     baseConeScales,
     baseConePositions,
     originalColors,

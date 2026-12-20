@@ -24,6 +24,9 @@ const ALLOWED_PHONE_FILES = new Map([
   ['phone-worker.js', 'text/javascript; charset=utf-8'],
   ['phone-live-worklet.js', 'text/javascript; charset=utf-8'],
   ['phone-page.js', 'text/javascript; charset=utf-8'],
+  ['assets/iphone-pair.png', 'image/png'],
+  ['assets/iphone-sony.png', 'image/png'],
+  ['assets/iphone-bose.png', 'image/png'],
 ]);
 
 function fixedEquals(a, b) {
@@ -179,7 +182,7 @@ export function createRelayServer(options = {}) {
     if (isPhonePage) {
       res.setHeader(
         'Content-Security-Policy',
-        "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'unsafe-inline'; connect-src 'self' wss: ws:; frame-ancestors 'none'"
+        "default-src 'none'; script-src 'self'; worker-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; connect-src 'self' wss: ws:; frame-ancestors 'none'"
       );
       res.setHeader('Permissions-Policy', 'microphone=(self), camera=()');
     }

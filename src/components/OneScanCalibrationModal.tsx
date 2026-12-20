@@ -716,12 +716,22 @@ export function OneScanCalibrationModal({
   // Mount / open lifecycle
   useEffect(() => {
     if (!open) return;
-    if (initialView !== 'calibrate' && existingProfile) {
+    if (initialView === 'placement') {
+      setActiveProfile(existingProfile);
+      if (existingProfile) {
+        setBaselineReports(existingProfile.reports);
+        baselineReportsRef.current = existingProfile.reports;
+      }
+      setPhase('COMMITTED');
+      setShowPlacement(true);
+      return;
+    }
+    if (initialView === 'results' && existingProfile) {
       setActiveProfile(existingProfile);
       setBaselineReports(existingProfile.reports);
       baselineReportsRef.current = existingProfile.reports;
       setPhase('COMMITTED');
-      setShowPlacement(initialView === 'placement');
+      setShowPlacement(false);
       return;
     }
     void startSession(false);
@@ -974,7 +984,11 @@ export function OneScanCalibrationModal({
       aria-labelledby="onescan-modal-title"
       data-testid="onescan-calibration-modal"
     >
-      <div className="w-full max-w-2xl max-h-[92vh] flex flex-col rounded-3xl bg-[#101216] border border-white/10 text-[#F5F2EB] shadow-2xl overflow-hidden">
+      <div
+        className={`w-full ${
+          showPlacement && (phase === 'COMMITTED' || phase === 'ROLLBACK') ? 'max-w-5xl' : 'max-w-2xl'
+        } max-h-[92vh] flex flex-col rounded-3xl bg-[#101216] border border-white/10 text-[#F5F2EB] shadow-2xl overflow-hidden transition-[max-width] duration-200`}
+      >
         {/* Clean Minimal Header */}
         <div className="flex items-center justify-between gap-3 px-5 sm:px-6 py-4 border-b border-white/8">
           <div className="min-w-0">
@@ -1228,6 +1242,28 @@ export function OneScanCalibrationModal({
                 <Square className="w-4 h-4 fill-current" />
                 Dừng đo
               </button>
+            </div>
+          )}
+
+          {/* STANDALONE 3D ROOM PLACEMENT VIEW (when opened before first calibration!) */}
+          {phase === 'COMMITTED' && !activeProfile && showPlacement && (
+            <div className="space-y-4">
+              <PlacementAdvicePanel
+                profile={null}
+                nameA={nameA}
+                nameB={nameB}
+                nativeUrl={nativeUrl}
+                ckeyStatus={ckeyStatus}
+                ckeyModels={ckeyModels}
+                initialAdvice={aiAdvice}
+                onAdviceChange={setAiAdvice}
+                onTryMoveAndRemeasure={() => {
+                  setShowPlacement(false);
+                  void startSession(false);
+                }}
+                onKeepCurrent={() => onClose(false)}
+                onOpenCkeySettings={onOpenSettings}
+              />
             </div>
           )}
 

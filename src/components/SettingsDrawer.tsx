@@ -32,6 +32,8 @@ import {
   type RelayHealthResult,
 } from '../audio/v31RelayClient';
 
+import type { StagePerfMetrics } from '../stage/AudioStage3D';
+
 interface SettingsDrawerProps {
   open: boolean;
   initialTab?: 'general' | 'ai-relay' | 'diagnostics';
@@ -44,6 +46,7 @@ interface SettingsDrawerProps {
   activeProfileId: string;
   nativeStatus: NativeEngineStatus;
   nativeDiagnostics: NativeDiagnosticsSnapshot | null;
+  stagePerf?: StagePerfMetrics | null;
   runtimeBackend: RuntimeBackendLabel;
   outputFormat: AudioOutputFormatInfo;
   speakerCount: number;
@@ -81,6 +84,7 @@ export function SettingsDrawer({
   activeProfileId,
   nativeStatus,
   nativeDiagnostics,
+  stagePerf,
   runtimeBackend,
   outputFormat,
   speakerCount,
@@ -763,6 +767,11 @@ export function SettingsDrawer({
                     ? ` · Base ${outputFormat.baseLatencyMs} ms`
                     : ''}
                 </p>
+                {stagePerf && (
+                  <p className="text-[11px] font-mono tabular-nums text-[#34D399]/90">
+                    3D Stage: {stagePerf.fps} FPS ({stagePerf.frameTimeMs} ms) · {stagePerf.drawCalls} draw calls · {stagePerf.triangles.toLocaleString()} tris · {stagePerf.textures} textures
+                  </p>
+                )}
                 {nativeDiagnostics && (
                   <div className="space-y-1 text-[11px] font-mono tabular-nums text-[#8C929E]">
                     <p>

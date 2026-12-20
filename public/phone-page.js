@@ -79,13 +79,23 @@
     const meterBox = document.querySelector('#meter-box');
     const meterFill = document.querySelector('#meter-fill');
     const meterDb = document.querySelector('#meter-db');
+    const heroReady = document.querySelector('#hero-ready');
+    const verifiedCheck = document.querySelector('#verified-check');
     const progressBox = document.querySelector('#progress-box');
-    const progressFill = document.querySelector('#progress-fill');
+    const ringArc = document.querySelector('#ring-arc');
+    const ringImg = document.querySelector('#ring-img');
+    const progressPctEl = document.querySelector('#progress-pct');
     const phaseLabel = document.querySelector('#phase-label');
     const phaseEta = document.querySelector('#phase-eta');
     const resultBox = document.querySelector('#result-box');
+    const curveBox = document.querySelector('#curve-box');
+    const curveSvg = document.querySelector('#curve-svg');
+    const statList = document.querySelector('#stat-list');
     const btnStart = document.querySelector('#btn-start-live');
     const btnStop = document.querySelector('#btn-stop-live');
+    let lastBaselineReport = null;
+    let lastVerifyReport = null;
+    let ringTicker = null;
 
     livePanel.classList.remove('hidden');
 
@@ -125,11 +135,47 @@
       infoEl.className = cls;
     };
 
-    const setProgress = (pct, label, eta = '') => {
+    const setProgress = (pct, label, eta = '', speakerAsset = null) => {
+      const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+      heroReady.classList.add('hidden');
       progressBox.classList.remove('hidden');
-      progressFill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+      if (ringArc) ringArc.style.strokeDashoffset = String(628.3 * (1 - clamped / 100));
+      if (progressPctEl) progressPctEl.textContent = `${clamped}%`;
+      if (speakerAsset && ringImg) ringImg.src = speakerAsset;
       phaseLabel.textContent = label;
       phaseEta.textContent = eta;
+    };
+
+    const renderResponseSvg = (beforeMag, afterMag) => {
+      if (!curveSvg || !Array.isArray(beforeMag) || beforeMag.length < 4) return;
+      const anchor = (arr) => {
+        const slice = arr.slice(8, 17).filter((v) => typeof v === 'number' && v > -85).sort((a, b) => a - b);
+        return slice.length ? slice[Math.floor(slice.length / 2)] : -20;
+      };
+      const toPath = (arr) => {
+        const a = anchor(arr);
+        return arr
+          .map((v, i) => {
+            const x = 10 + (i / (arr.length - 1)) * 300;
+            const rel = Math.max(-12, Math.min(12, v - a));
+            const y = 56 - (rel / 12) * 44;
+            return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
+          })
+          .join(' ');
+      };
+      let grid = '';
+      for (let y = 20; y <= 92; y += 18) {
+        grid += `<line x1="8" y1="${y}" x2="312" y2="${y}" stroke="rgba(255,255,255,0.07)" stroke-width="1"/>`;
+      }
+      for (let x = 40; x <= 280; x += 48) {
+        grid += `<line x1="${x}" y1="8" x2="${x}" y2="104" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>`;
+      }
+      const pBefore = `<path d="${toPath(beforeMag)}" fill="none" stroke="rgba(245,242,235,0.42)" stroke-width="1.6"/>`;
+      const pAfter = Array.isArray(afterMag) && afterMag.length === beforeMag.length
+        ? `<path d="${toPath(afterMag)}" fill="none" stroke="#FFB55C" stroke-width="2.4"/>`
+        : '';
+      curveSvg.innerHTML = grid + pBefore + pAfter;
+      curveBox.classList.remove('hidden');
     };
 
     function sendRelay(type, payload = {}) {
@@ -351,9 +397,13 @@
       setInfo('Không cần chạm — đang tách độ trễ, mức và đáp tuyến…');
       try {
         const report = await analyzeInWorker(samples, captureSampleRate, 'v3-room', posIdx);
+        clearInterval(ringTicker);
+        ringTicker = null;
+        if (!lastBaselineReport) lastBaselineReport = report;
+        else lastVerifyReport = report;
         currentRoundId = roundId;
         sendRelay('report_v3', { report });
-        setProgress(90, 'Đã gửi số đo về PC', `Lệch ${Math.abs(report.delta)} ms`);
+        setProgress(lastVerifyReport ? 94 : 48, 'Đã gửi số đo về PC', `Lệch ${Math.abs(report.delta)} ms`);
       } catch (err) {
         const msg = err && err.message ? err.message : 'Bản thu chưa đủ rõ.';
         setInfo(msg, 'warn');
@@ -398,9 +448,23 @@
         try { workletNode?.port.postMessage({ type: 'start_record' }); } catch {}
         sendRelay('recording_started', { phase: msg.phase || 'baseline' });
         stepPill.textContent = isVerify ? 'Lượt 2 · Kiểm chứng' : 'Lượt 1 · Đo gốc';
-        stateEl.textContent = isVerify ? 'Đang đo kiểm chứng tự động…' : 'Đang đo hai loa…';
-        setProgress(isVerify ? 62 : 28, isVerify ? 'Đo lại sau cân để xác minh' : 'Phát nhịp thử Sony & Bose', `~${Math.ceil(durSec)}s`);
-        setInfo('Giữ yên iPhone tại chỗ ngồi.');
+        titleEl.textContent = isVerify ? 'Đang kiểm chứng' : 'Đang đo Sony';
+        stateEl.textContent = isVerify ? 'Đo lại sau khi áp cấu hình mới' : 'Chuỗi đo tự động hai loa';
+        placementEl.classList.add('hidden');
+        setProgress(isVerify ? 54 : 14, 'Giữ yên điện thoại', `~${Math.ceil(durSec)}s`, 'assets/iphone-sony.png');
+        const roundStart = Date.now();
+        clearInterval(ringTicker);
+        ringTicker = setInterval(() => {
+          const el = (Date.now() - roundStart) / 1000;
+          const frac = Math.min(1, el / durSec);
+          const pct = isVerify ? 54 + frac * 38 : 14 + frac * 34;
+          const isBoseSeg = el >= 13.0 && el < 15.2;
+          if (!isVerify) {
+            titleEl.textContent = isBoseSeg ? 'Đang đo Bose' : el >= 15.2 ? 'Đang đo tổng hai loa' : 'Đang đo Sony';
+          }
+          setProgress(pct, 'Giữ yên điện thoại', `${Math.max(0, Math.ceil(durSec - el))}s`, isBoseSeg ? 'assets/iphone-bose.png' : 'assets/iphone-sony.png');
+        }, 350);
+        setInfo('Không cần chạm màn hình — tự động hoàn tất.');
         clearTimeout(recordStopTimer);
         recordStopTimer = setTimeout(() => {
           void finishRecordingAndAnalyze(msg.roundId, currentPos);
@@ -441,18 +505,29 @@
       }
       if (msg.type === 'result_summary') {
         stopped = true;
+        clearInterval(ringTicker);
+        ringTicker = null;
         stopMicrophoneTracks();
         stepPill.textContent = msg.verified ? 'Đã xác minh' : 'Hoàn tất';
         stepPill.classList.add('ok');
-        stateEl.textContent = msg.verified ? 'Đã cân tại chỗ ngồi' : 'Hoàn tất cân loa';
-        setProgress(100, 'Micro đã tắt tự động');
+        heroReady.classList.add('hidden');
+        progressBox.classList.add('hidden');
+        meterBox.classList.add('hidden');
         btnStop.classList.add('hidden');
+        placementEl.classList.add('hidden');
+        if (msg.verified && verifiedCheck) verifiedCheck.classList.remove('hidden');
+        titleEl.textContent = msg.verified ? 'Đã cân loa' : 'Hoàn tất cân loa';
+        stateEl.textContent = msg.verified ? 'Đã xác minh tại chỗ ngồi · Micro đã tắt' : 'Đã lưu cấu hình an toàn · Micro đã tắt';
         resultBox.classList.remove('hidden');
-        resultBox.innerHTML =
-          `<div class="stat"><b>${msg.delayMs ?? 0} ms</b><span>Lệch sau cân</span></div>` +
-          `<div class="stat"><b>${msg.levelDiffDb ?? 0} dB</b><span>Chênh mức</span></div>` +
-          `<div class="stat"><b>${msg.bassLabel || 'Tự nhiên'}</b><span>Phân bổ bass</span></div>`;
-        setInfo(msg.messageVi || 'Bạn có thể đóng trang này và nghe nhạc trên PC.', 'ok');
+        if (lastBaselineReport) {
+          renderResponseSvg(lastBaselineReport.magSum, lastVerifyReport ? lastVerifyReport.magSum : null);
+        }
+        const levelVal = typeof msg.levelDiffDb === 'number' ? msg.levelDiffDb.toFixed(1).replace('.', ',') : '0,0';
+        statList.innerHTML =
+          `<div class="stat-row"><span>Độ lệch</span><strong>${msg.delayMs ?? 0} ms</strong></div>` +
+          `<div class="stat-row"><span>Chênh mức</span><strong>${levelVal} dB</strong></div>` +
+          `<div class="stat-row"><span>Phân bổ bass</span><strong>${msg.bassLabel || 'Sony giữ bass'}</strong></div>`;
+        setInfo(msg.messageVi || 'Xem gợi ý Bố trí loa 3D ngay trên màn hình PC.', 'ok');
         return;
       }
       if (msg.type === 'cancel') {

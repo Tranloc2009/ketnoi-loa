@@ -163,15 +163,15 @@ export function AddSpeakerModal({
             </ul>
           )}
 
-          {/* Explicit, clearly labeled Demo Stage option per anti-fake-completion rule */}
+          {/* Explicit, clearly labeled Preview 3D option — never fakes real connection or calibration */}
           <div className="pt-2 border-t border-white/8 space-y-3">
             <div className="flex items-start justify-between gap-4">
               <div>
-                <p className="text-sm font-medium text-[#F4F4F6]">
-                  Chế độ xem trước 3D (Demo)
+                <p className="text-sm font-medium text-[#F5F2EB]">
+                  Chế độ xem trước 3D (Sony &amp; Bose)
                 </p>
                 <p className="text-xs text-[#A1A6B0] mt-0.5 leading-relaxed">
-                  Thêm 3 mô hình mẫu ({DEMO_SPEAKER_SEEDS.map((d) => d.brand).join(', ')}) để kiểm thử sân khấu 3D, đồng bộ và EQ khi chưa cắm loa thật. Được đánh dấu rõ là Demo.
+                  Hiển thị mô hình 3D {DEMO_SPEAKER_SEEDS.map((d) => `${d.brand} ${d.model}`).join(' & ')} khi chưa kết nối loa thật. Được đánh dấu rõ là Xem trước 3D, không giả mạo kết nối hay số đo âm thanh.
                 </p>
               </div>
               <button
@@ -180,9 +180,9 @@ export function AddSpeakerModal({
                   onAddDemoSet();
                   onClose();
                 }}
-                className="px-3.5 py-2 rounded-lg text-xs font-medium bg-white/8 text-[#F4F4F6] hover:bg-white/14 transition-colors whitespace-nowrap shrink-0"
+                className="px-3.5 py-2 rounded-lg text-xs font-medium bg-white/8 text-[#F5F2EB] hover:bg-white/14 transition-colors whitespace-nowrap shrink-0"
               >
-                Thêm 3 loa Demo
+                Bật Xem trước 3D
               </button>
             </div>
           </div>

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import type {
   GraphicsQuality,
   SpeakerConfig,
@@ -11,6 +12,25 @@ import type {
 import { getStageTheme } from '../audio/stageThemes';
 import { createProceduralTextures, type ProceduralTexturePack } from './proceduralTextures';
 import { buildSpeakerRig, type SpeakerRigHandles } from './speakerModels';
+
+export interface StagePerfMetrics {
+  fps: number;
+  frameTimeMs: number;
+  drawCalls: number;
+  triangles: number;
+  textures: number;
+}
+
+interface ProjectedCallout {
+  id: string;
+  anchorX: number;
+  anchorY: number;
+  elbowX: number;
+  elbowY: number;
+  boxX: number;
+  boxY: number;
+  side: 'left' | 'right';
+}
 
 interface AudioStage3DProps {
   speakers: SpeakerConfig[];
@@ -25,15 +45,20 @@ interface AudioStage3DProps {
     speakerLevels: Record<string, number>;
   };
   onSelectSpeaker: (speakerId: string | null) => void;
+  onUpdateSpeakerVolume?: (speakerId: string, volume: number, muted?: boolean) => void;
   onMoveSpeakerPosition?: (speakerId: string, x: number, z: number) => void;
+  onPerfMetrics?: (metrics: StagePerfMetrics) => void;
   onStageReady?: () => void;
 }
 
-// Reusable scratch helpers outside loop (zero GC)
+// Reusable scratch vectors outside animation loop (zero per-frame GC)
 const _targetColor = new THREE.Color();
-const _greyColor = new THREE.Color(0x555961);
+const _greyColor = new THREE.Color(0x4a4e56);
 const _pointer = new THREE.Vector2();
 const _raycaster = new THREE.Raycaster();
+const _projVec = new THREE.Vector3();
+const _desiredCamPos = new THREE.Vector3(0, 1.05, 5.15);
+const _desiredTarget = new THREE.Vector3(0, 0.72, 0.05);
 _raycaster.layers.set(1);
 
 function detectSoftwareGl(): boolean {
@@ -51,6 +76,31 @@ function detectSoftwareGl(): boolean {
   }
 }
 
+function getHeroPositionForSpeaker(
+  sp: SpeakerConfig,
+  index: number,
+  total: number,
+): { x: number; z: number; rotY: number } {
+  // Hero composition matching refs/01-stage.png:
+  // Sony standing on left, Bose horizontal slightly closer on elevated pedestal on right
+  if (total === 2) {
+    const isBose = sp.assetId === 'bose-compact';
+    const isSony = sp.assetId === 'sony-tower';
+    if (isSony && index === 0) return { x: -0.66, z: -0.10, rotY: 0.08 };
+    if (isBose && index === 1) return { x: 0.74, z: 0.72, rotY: -0.07 };
+    if (isBose && index === 0) return { x: -0.74, z: 0.72, rotY: 0.07 };
+    if (isSony && index === 1) return { x: 0.66, z: -0.10, rotY: -0.08 };
+    return index === 0
+      ? { x: -0.72, z: 0.0, rotY: 0.08 }
+      : { x: 0.72, z: 0.15, rotY: -0.08 };
+  }
+  return {
+    x: sp.stagePosition.x * 0.72,
+    z: sp.stagePosition.z * 0.65,
+    rotY: sp.stagePosition.rotationY,
+  };
+}
+
 export function AudioStage3D({
   speakers,
   selectedSpeakerId,
@@ -61,12 +111,16 @@ export function AudioStage3D({
   measuringPaused = false,
   sampleAudio,
   onSelectSpeaker,
+  onUpdateSpeakerVolume,
+  onPerfMetrics,
   onStageReady,
 }: AudioStage3DProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
+  const [callouts, setCallouts] = useState<ProjectedCallout[]>([]);
+  const [cameraMoved, setCameraMoved] = useState(false);
+  const resetCameraFnRef = useRef<(() => void) | null>(null);
 
-  // Store changing React props in refs so WebGLRenderer mounts ONCE
   const propsRef = useRef({
     speakers,
     selectedSpeakerId,
@@ -77,6 +131,7 @@ export function AudioStage3D({
     measuringPaused,
     sampleAudio,
     onSelectSpeaker,
+    onPerfMetrics,
     onStageReady,
   });
   propsRef.current = {
@@ -89,6 +144,7 @@ export function AudioStage3D({
     measuringPaused,
     sampleAudio,
     onSelectSpeaker,
+    onPerfMetrics,
     onStageReady,
   };
 
@@ -110,7 +166,7 @@ export function AudioStage3D({
 
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
+    renderer.toneMappingExposure = 1.12;
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -126,9 +182,9 @@ export function AudioStage3D({
     };
     applyPixelRatio();
 
-    const width = container.clientWidth || 1280;
-    const height = container.clientHeight || 720;
-    renderer.setSize(width, height);
+    let stageW = container.clientWidth || 1280;
+    let stageH = container.clientHeight || 720;
+    renderer.setSize(stageW, stageH);
     renderer.domElement.style.display = 'block';
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
@@ -138,7 +194,7 @@ export function AudioStage3D({
 
     const onContextLost = (e: Event) => {
       e.preventDefault();
-      setWebglError('Kết nối đồ họa 3D tạm gián đoạn. Đang chờ khôi phục...');
+      setWebglError('Kết nối đồ họa 3D tạm gián đoạn. Các nút điều khiển âm thanh vẫn hoạt động bình thường.');
     };
     const onContextRestored = () => {
       setWebglError(null);
@@ -149,282 +205,254 @@ export function AudioStage3D({
     const scene = new THREE.Scene();
     const initialTheme = getStageTheme(propsRef.current.stageTheme);
     scene.background = new THREE.Color(initialTheme.bgHex);
-    const fog = new THREE.FogExp2(initialTheme.fogHex, initialTheme.fogDensity);
+    const fog = new THREE.FogExp2(initialTheme.fogHex, 0.032);
     scene.fog = fog;
 
-    // Mandatory studio environment map for realistic brushed metal & brass reflections
+    // Neutral studio PMREM environment for clean matte plastic vs brushed metal separation
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const envTarget = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
     scene.environment = envTarget.texture;
+    scene.environmentIntensity = 0.46;
     pmremGenerator.dispose();
 
-    const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 80);
-    camera.position.set(0, 2.5, 8.2);
+    // Low-distortion telephoto studio lens (30° FOV matching refs/01-stage.png!)
+    const camera = new THREE.PerspectiveCamera(30, stageW / stageH, 0.1, 60);
+    camera.position.set(0, 1.02, 5.25);
 
     const controls = new OrbitControls(camera, renderer.domElement);
-    controls.target.set(0, 0.72, -0.35);
+    controls.target.set(0, 0.56, 0.05);
     controls.enableDamping = !isSoftwareGl;
-    controls.dampingFactor = 0.06;
-    controls.minDistance = 2.8;
-    controls.maxDistance = 14.5;
-    controls.maxPolarAngle = Math.PI * 0.475;
-    controls.minPolarAngle = 0.22;
+    controls.dampingFactor = 0.065;
+    controls.minDistance = 2.2;
+    controls.maxDistance = 10.5;
+    controls.maxPolarAngle = Math.PI * 0.485;
+    controls.minPolarAngle = 0.18;
     controls.enablePan = false;
+    controls.autoRotate = false; // Never auto-spin during playback!
     controls.update();
 
-    let desiredCamZ = 8.2;
-    let cameraAutoAdjustActive = true;
+    let userManualOrbit = false;
     const onControlStart = () => {
-      cameraAutoAdjustActive = false;
+      userManualOrbit = true;
+      setCameraMoved(true);
     };
     controls.addEventListener('start', onControlStart);
 
-    // Lighting rig: Warm Key + Cool Hemisphere Fill + Acoustic Rim Backlight
-    const hemiLight = new THREE.HemisphereLight(
-      initialTheme.hemiSkyHex,
-      initialTheme.hemiGroundHex,
-      initialTheme.hemiIntensity,
-    );
-    scene.add(hemiLight);
+    resetCameraFnRef.current = () => {
+      userManualOrbit = false;
+      setCameraMoved(false);
+      propsRef.current.onSelectSpeaker(null);
+    };
 
-    const keyLight = new THREE.DirectionalLight(
-      initialTheme.keyLightHex,
-      initialTheme.keyLightIntensity,
-    );
-    keyLight.position.set(4.5, 7.5, 5.5);
+    // Studio Lighting Rig matching refs/01-stage.png:
+    // 1. High-left warm key light casting soft studio floor shadows to lower-right
+    const keyLight = new THREE.DirectionalLight(0xffebd4, 2.65);
+    keyLight.position.set(-4.2, 6.2, 4.4);
     keyLight.castShadow = !isSoftwareGl;
     keyLight.shadow.mapSize.set(1024, 1024);
-    keyLight.shadow.camera.left = -6.5;
-    keyLight.shadow.camera.right = 6.5;
-    keyLight.shadow.camera.top = 5.5;
-    keyLight.shadow.camera.bottom = -4.5;
+    keyLight.shadow.camera.left = -4.2;
+    keyLight.shadow.camera.right = 4.2;
+    keyLight.shadow.camera.top = 3.8;
+    keyLight.shadow.camera.bottom = -2.8;
     keyLight.shadow.camera.near = 1;
-    keyLight.shadow.camera.far = 22;
-    keyLight.shadow.bias = -0.0005;
-    keyLight.shadow.normalBias = 0.02;
+    keyLight.shadow.camera.far = 18;
+    keyLight.shadow.bias = -0.0004;
+    keyLight.shadow.normalBias = 0.018;
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(
-      initialTheme.rimLightHex,
-      initialTheme.rimLightIntensity,
-    );
-    rimLight.position.set(-4.5, 4.2, -5.0);
+    // 2. Warm golden-amber rim light from right/back highlighting curves & brass rims
+    const rimLight = new THREE.DirectionalLight(0xffa447, 1.95);
+    rimLight.position.set(4.4, 3.6, -2.6);
     scene.add(rimLight);
 
-    const fillAccentLight = new THREE.PointLight(initialTheme.accentHex, 1.8, 16, 1.5);
-    fillAccentLight.position.set(0, 2.8, -1.8);
-    scene.add(fillAccentLight);
+    // 3. Soft hemisphere ambient fill preserving dark matte detail without crushing blacks
+    const hemiLight = new THREE.HemisphereLight(0x9fb0c8, 0x261c14, 0.78);
+    scene.add(hemiLight);
 
-    // Procedural PBR textures
-    const textures: ProceduralTexturePack = createProceduralTextures(
-      renderer.capabilities.getMaxAnisotropy(),
-    );
+    // 4. Warm architectural uplights grazing left & right vertical wood slats (tucked cleanly so zero floor glare blobs!)
+    const leftWoodGlow = new THREE.PointLight(0xff8f2b, 1.35, 3.8, 2.0);
+    leftWoodGlow.position.set(-2.65, 0.65, -1.72);
+    scene.add(leftWoodGlow);
 
-    // Grounded architectural graphite studio floor
+    const rightWoodGlow = new THREE.PointLight(0xff8f2b, 1.35, 3.8, 2.0);
+    rightWoodGlow.position.set(2.65, 0.65, -1.72);
+    scene.add(rightWoodGlow);
+
+    // Subtle soft key glow pool from top-left ceiling beam (matching refs/01-stage.png top-left light wash)
+    const ceilingWash = new THREE.SpotLight(0xffe1be, 3.6, 14, Math.PI * 0.34, 0.78, 1.5);
+    ceilingWash.position.set(-2.1, 4.2, 1.4);
+    ceilingWash.target.position.set(-0.4, 0.5, 0);
+    scene.add(ceilingWash);
+    scene.add(ceilingWash.target);
+
+    const maxAniso = renderer.capabilities.getMaxAnisotropy();
+    const textures: ProceduralTexturePack = createProceduralTextures(maxAniso);
+
+    // Dark matte mottled slate studio floor matching refs/01-stage.png (rich dark tones, soft diffused reflections)
     const floorMat = new THREE.MeshStandardMaterial({
-      color: initialTheme.floorHex,
-      roughness: initialTheme.floorRoughness,
+      color: 0x151413,
+      map: textures.floorAlbedo,
+      roughness: 0.58,
       roughnessMap: textures.floorRoughness,
       bumpMap: textures.floorBump,
-      bumpScale: 0.015,
-      metalness: initialTheme.floorMetalness,
+      bumpScale: 0.012,
+      metalness: 0.16,
     });
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(46, 46), floorMat);
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(36, 36), floorMat);
     floor.rotation.x = -Math.PI / 2;
     floor.position.y = 0;
     floor.receiveShadow = true;
     scene.add(floor);
 
-    // Subtle circular main stage deck (offset +0.02 to prevent Z-fighting with floor)
-    const deckMat = new THREE.MeshStandardMaterial({
-      color: initialTheme.plinthHex,
-      roughness: 0.36,
-      metalness: 0.32,
-    });
-    const deck = new THREE.Mesh(new THREE.CylinderGeometry(5.2, 5.45, 0.04, 64), deckMat);
-    deck.position.y = -0.019;
-    deck.receiveShadow = true;
-    scene.add(deck);
-
-    // Outer recessed architectural stage rim accent ring
-    const stageRimMat = new THREE.MeshStandardMaterial({
-      color: initialTheme.accentHex,
-      emissive: new THREE.Color(initialTheme.accentHex),
-      emissiveIntensity: 0.28,
-      roughness: 0.28,
-      metalness: 0.65,
-    });
-    const stageRim = new THREE.Mesh(new THREE.TorusGeometry(5.22, 0.016, 10, 96), stageRimMat);
-    stageRim.rotation.x = Math.PI / 2;
-    stageRim.position.y = 0.008;
-    scene.add(stageRim);
-
-    // Empty-stage subtle center guide ring (only visible when 0 speakers)
-    const emptyGuideMat = new THREE.MeshStandardMaterial({
-      color: initialTheme.accentHex,
-      emissive: new THREE.Color(initialTheme.accentHex),
-      emissiveIntensity: 0.3,
-      roughness: 0.3,
-      metalness: 0.5,
-      transparent: true,
-      opacity: 0.65,
-    });
-    const emptyGuideGroup = new THREE.Group();
-    const outerGuide = new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.012, 10, 64), emptyGuideMat);
-    outerGuide.rotation.x = Math.PI / 2;
-    outerGuide.position.y = 0.02;
-    emptyGuideGroup.add(outerGuide);
-
-    const innerGuide = new THREE.Mesh(new THREE.TorusGeometry(0.68, 0.008, 8, 48), emptyGuideMat);
-    innerGuide.rotation.x = Math.PI / 2;
-    innerGuide.position.y = 0.02;
-    emptyGuideGroup.add(innerGuide);
-    scene.add(emptyGuideGroup);
-
-    // Back acoustic studio wall + Real-time LED Audio Waveform Backdrop
+    // Matte dark charcoal architectural rear wall (seamlessly holds the luminous amber audio wave!)
     const backWallMat = new THREE.MeshStandardMaterial({
-      color: initialTheme.wallHex,
-      roughness: 0.78,
-      metalness: 0.14,
+      color: 0x161412,
+      roughness: 0.86,
+      metalness: 0.08,
     });
-    const backWall = new THREE.Mesh(new THREE.BoxGeometry(16.5, 6.2, 0.4), backWallMat);
-    backWall.position.set(0, 3.05, -3.55);
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(16.0, 6.4, 0.25), backWallMat);
+    backWall.position.set(0, 3.1, -2.15);
     backWall.receiveShadow = true;
     scene.add(backWall);
 
-    // Acoustic vertical timber/slate slats along both sides of the backdrop via InstancedMesh
-    const slatGeo = new THREE.BoxGeometry(0.08, 5.4, 0.12);
+    // Left & Right flanking architectural walnut wood-slat walls (angled subtly inward like refs/01-stage.png!)
+    const slatGeo = new THREE.BoxGeometry(0.085, 4.8, 0.14);
     const slatMat = new THREE.MeshStandardMaterial({
-      color: 0x222630,
-      roughness: 0.72,
-      metalness: 0.12,
+      color: 0xd0a278,
+      map: textures.woodSlatAlbedo,
+      roughness: 0.58,
+      metalness: 0.06,
     });
-    const slatCount = 32;
-    const slats = new THREE.InstancedMesh(slatGeo, slatMat, slatCount);
+    const slatsPerSide = 11;
+    const slats = new THREE.InstancedMesh(slatGeo, slatMat, slatsPerSide * 2);
+    slats.receiveShadow = true;
     const _dummy = new THREE.Object3D();
     let idx = 0;
-    for (let i = 0; i < slatCount; i++) {
-      const side = i < slatCount / 2 ? -1 : 1;
-      const localIdx = i < slatCount / 2 ? i : i - slatCount / 2;
-      _dummy.position.set(side * (4.15 + localIdx * 0.24), 2.75, -3.32);
-      _dummy.rotation.set(0, 0, 0);
-      _dummy.scale.set(1, 1, 1);
-      _dummy.updateMatrix();
-      slats.setMatrixAt(idx++, _dummy.matrix);
+    for (const side of [-1, 1]) {
+      for (let i = 0; i < slatsPerSide; i++) {
+        // Arrange along subtle flanking side perspective walls at outer edges
+        const t = i / (slatsPerSide - 1);
+        const x = side * (2.28 + t * 1.12);
+        const z = -1.92 + t * 1.65;
+        _dummy.position.set(x, 2.3, z);
+        _dummy.rotation.set(0, side * -0.22, 0);
+        _dummy.scale.set(1, 1, 1);
+        _dummy.updateMatrix();
+        slats.setMatrixAt(idx++, _dummy.matrix);
+      }
     }
     slats.instanceMatrix.needsUpdate = true;
     slats.computeBoundingSphere();
     scene.add(slats);
 
-    // Real-time LED Visualizer Backdrop Screen (CanvasTexture)
-    const ledCanvas = document.createElement('canvas');
-    ledCanvas.width = 512;
-    ledCanvas.height = 192;
-    const ledCtx = ledCanvas.getContext('2d')!;
-    const ledTexture = new THREE.CanvasTexture(ledCanvas);
-    ledTexture.colorSpace = THREE.SRGBColorSpace;
-    ledTexture.minFilter = THREE.LinearFilter;
-    ledTexture.magFilter = THREE.LinearFilter;
-
-    const screenFrameMat = new THREE.MeshStandardMaterial({
-      color: 0x161920,
-      roughness: 0.35,
-      metalness: 0.75,
+    // Empty-stage subtle guide ring (only shown when 0 speakers)
+    const emptyGuideMat = new THREE.MeshStandardMaterial({
+      color: 0xffb55c,
+      emissive: new THREE.Color(0xffb55c),
+      emissiveIntensity: 0.28,
+      roughness: 0.3,
+      metalness: 0.6,
+      transparent: true,
+      opacity: 0.55,
     });
-    const screenFrame = new THREE.Mesh(new THREE.BoxGeometry(7.75, 2.45, 0.12), screenFrameMat);
-    screenFrame.position.set(0, 2.02, -3.3);
-    scene.add(screenFrame);
+    const emptyGuideGroup = new THREE.Group();
+    const outerGuide = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.009, 10, 64), emptyGuideMat);
+    outerGuide.rotation.x = Math.PI / 2;
+    outerGuide.position.y = 0.014;
+    emptyGuideGroup.add(outerGuide);
+    scene.add(emptyGuideGroup);
 
-    const screenMat = new THREE.MeshBasicMaterial({
-      map: ledTexture,
+    // Luminous Real-Time Horizontal Amber Audio Waveform Ribbon integrated directly on the rear wall!
+    const waveCanvas = document.createElement('canvas');
+    waveCanvas.width = 1024;
+    waveCanvas.height = 256;
+    const waveCtx = waveCanvas.getContext('2d')!;
+    const waveTexture = new THREE.CanvasTexture(waveCanvas);
+    waveTexture.colorSpace = THREE.SRGBColorSpace;
+    waveTexture.minFilter = THREE.LinearFilter;
+    waveTexture.magFilter = THREE.LinearFilter;
+
+    const waveMat = new THREE.MeshBasicMaterial({
+      map: waveTexture,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
     });
-    const screenMesh = new THREE.Mesh(new THREE.PlaneGeometry(7.45, 2.2), screenMat);
-    screenMesh.position.set(0, 2.02, -3.225);
-    scene.add(screenMesh);
+    const wavePlane = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 1.35), waveMat);
+    wavePlane.position.set(0, 1.12, -2.01);
+    scene.add(wavePlane);
 
-    const drawLedScreen = (
-      telemetry: VisualizerTelemetry,
-      themeAccent: string,
-      themeBg: string,
-      hasSpeakers: boolean,
-    ) => {
-      ledCtx.fillStyle = themeBg;
-      ledCtx.fillRect(0, 0, 512, 192);
+    const drawWallWaveform = (telemetry: VisualizerTelemetry, accentCss: string) => {
+      waveCtx.clearRect(0, 0, 1024, 256);
+      const midY = 128;
+      const barCount = 128;
 
-      // Subtle architectural grid lines
-      ledCtx.strokeStyle = 'rgba(255,255,255,0.045)';
-      ledCtx.lineWidth = 1;
-      for (let y = 32; y < 192; y += 32) {
-        ledCtx.beginPath();
-        ledCtx.moveTo(0, y);
-        ledCtx.lineTo(512, y);
-        ledCtx.stroke();
-      }
-
-      const centerY = 96;
-      // Quiet clean baseline when silent (never fake dancing bars!)
       if (!telemetry.hasSignal) {
-        ledCtx.strokeStyle = 'rgba(255,255,255,0.16)';
-        ledCtx.lineWidth = 1.5;
-        ledCtx.beginPath();
-        ledCtx.moveTo(32, centerY);
-        ledCtx.lineTo(480, centerY);
-        ledCtx.stroke();
+        // Calm, quiet horizontal amber whisper baseline when silent (ZERO fake dancing bars!)
+        const grad = waveCtx.createLinearGradient(0, 0, 1024, 0);
+        grad.addColorStop(0, 'rgba(255,181,92,0)');
+        grad.addColorStop(0.2, 'rgba(255,181,92,0.16)');
+        grad.addColorStop(0.5, 'rgba(255,181,92,0.28)');
+        grad.addColorStop(0.8, 'rgba(255,181,92,0.16)');
+        grad.addColorStop(1, 'rgba(255,181,92,0)');
+        waveCtx.strokeStyle = grad;
+        waveCtx.lineWidth = 1.5;
+        waveCtx.beginPath();
+        waveCtx.moveTo(40, midY);
+        waveCtx.lineTo(984, midY);
+        waveCtx.stroke();
 
-        // Subtle calm bar ticks reflecting zero level
-        ledCtx.fillStyle = 'rgba(255,255,255,0.08)';
-        for (let i = 0; i < 32; i++) {
-          const x = 44 + i * 13.5;
-          ledCtx.fillRect(x, centerY - 2, 7, 4);
-        }
-
-        if (!hasSpeakers) {
-          ledCtx.fillStyle = 'rgba(255,255,255,0.28)';
-          ledCtx.font = '600 13px "Outfit", sans-serif';
-          ledCtx.textAlign = 'center';
-          ledCtx.fillText('SYNCBEAT STAGE', 256, 152);
+        for (let i = 0; i < barCount; i++) {
+          const u = i / (barCount - 1);
+          const fade = Math.sin(u * Math.PI);
+          const x = 44 + u * 936;
+          waveCtx.fillStyle = `rgba(255,185,100,${(0.14 * fade).toFixed(3)})`;
+          waveCtx.fillRect(x, midY - 3, 2.5, 6);
         }
       } else {
-        // Real FFT Spectrum Mirror Bars with subtle gradient sheen
-        const grad = ledCtx.createLinearGradient(0, 20, 0, 172);
-        grad.addColorStop(0, '#ffffff');
-        grad.addColorStop(0.35, themeAccent);
-        grad.addColorStop(0.65, themeAccent);
-        grad.addColorStop(1, '#ffffff');
-        ledCtx.fillStyle = grad;
-        for (let i = 0; i < 32; i++) {
-          const v = Math.min(1, telemetry.bins[i] * 1.15);
-          const barH = Math.max(4, v * 132);
-          const x = 44 + i * 13.5;
-          ledCtx.globalAlpha = 0.28 + v * 0.72;
-          ledCtx.fillRect(x, centerY - barH / 2, 8, barH);
-        }
-        ledCtx.globalAlpha = 1;
+        // Real audio spectrum & waveform luminous golden-amber ribbon (matching refs/01-stage.png!)
+        const glow = waveCtx.createRadialGradient(512, midY, 12, 512, midY, 460);
+        glow.addColorStop(0, `rgba(255,155,55,${Math.min(0.28, 0.08 + telemetry.rms * 0.35).toFixed(3)})`);
+        glow.addColorStop(1, 'rgba(255,140,40,0)');
+        waveCtx.fillStyle = glow;
+        waveCtx.fillRect(0, 0, 1024, 256);
 
-        // Real Time-Domain Oscilloscope Trace
-        ledCtx.strokeStyle = '#ffffff';
-        ledCtx.lineWidth = 2;
-        ledCtx.beginPath();
-        for (let i = 0; i < 64; i++) {
-          const x = 32 + (i / 63) * 448;
-          const y = centerY + telemetry.waveform[i] * 62;
-          if (i === 0) ledCtx.moveTo(x, y);
-          else ledCtx.lineTo(x, y);
+        for (let i = 0; i < barCount; i++) {
+          const u = i / (barCount - 1);
+          const edgeFade = Math.pow(Math.sin(u * Math.PI), 0.75);
+          // Mirror real 32 FFT bins smoothly across 128 crisp fine vertical light lines
+          const binFloat = Math.abs(u - 0.5) * 2 * (telemetry.bins.length - 1);
+          const b0 = Math.min(telemetry.bins.length - 1, Math.floor(binFloat));
+          const b1 = Math.min(telemetry.bins.length - 1, b0 + 1);
+          const frac = binFloat - b0;
+          const binVal = telemetry.bins[b0] * (1 - frac) + telemetry.bins[b1] * frac;
+          const wfIdx = Math.min(telemetry.waveform.length - 1, Math.floor(u * telemetry.waveform.length));
+          const wfAmp = Math.abs(telemetry.waveform[wfIdx] ?? 0);
+          const energy = Math.min(1, binVal * 0.95 + wfAmp * 0.38);
+
+          const h = Math.max(6, energy * 178 * edgeFade);
+          const x = 44 + u * 936;
+
+          const barGrad = waveCtx.createLinearGradient(0, midY - h / 2, 0, midY + h / 2);
+          barGrad.addColorStop(0, 'rgba(255,140,40,0)');
+          barGrad.addColorStop(0.28, accentCss);
+          barGrad.addColorStop(0.5, '#fff4df');
+          barGrad.addColorStop(0.72, accentCss);
+          barGrad.addColorStop(1, 'rgba(255,140,40,0)');
+
+          waveCtx.fillStyle = barGrad;
+          waveCtx.globalAlpha = Math.min(1, 0.25 + energy * 0.85) * edgeFade;
+          waveCtx.fillRect(x, midY - h / 2, 3, h);
         }
-        ledCtx.stroke();
+        waveCtx.globalAlpha = 1;
       }
-
-      ledTexture.needsUpdate = true;
+      waveTexture.needsUpdate = true;
     };
 
-    // Speaker rigs registry inside Three.js scene
     const rigs = new Map<string, { shapeId: string; rig: SpeakerRigHandles }>();
     const hitProxies: THREE.Object3D[] = [];
 
-    const syncSceneSpeakers = (
-      speakerList: SpeakerConfig[],
-      plinthHex: number,
-    ) => {
+    const syncSceneSpeakers = (speakerList: SpeakerConfig[], plinthHex: number) => {
       const aliveIds = new Set(speakerList.map((s) => s.id));
       for (const [id, entry] of rigs.entries()) {
         if (!aliveIds.has(id)) {
@@ -435,7 +463,7 @@ export function AudioStage3D({
       }
 
       hitProxies.length = 0;
-      for (const sp of speakerList) {
+      speakerList.forEach((sp, i) => {
         const existing = rigs.get(sp.id);
         if (existing && existing.shapeId !== sp.assetId) {
           scene.remove(existing.rig.root);
@@ -445,30 +473,21 @@ export function AudioStage3D({
 
         let entry = rigs.get(sp.id);
         if (!entry) {
-          const rig = buildSpeakerRig(sp.assetId, sp.id, textures, plinthHex);
-          rig.root.position.set(sp.stagePosition.x, 0, sp.stagePosition.z);
-          rig.root.rotation.y = sp.stagePosition.rotationY;
-          rig.root.scale.set(0.01, 0.01, 0.01); // smooth entrance scale-in
+          const rig = buildSpeakerRig(sp.assetId, sp.id, textures, plinthHex, maxAniso);
+          const pos = getHeroPositionForSpeaker(sp, i, speakerList.length);
+          rig.root.position.set(pos.x, 0, pos.z);
+          rig.root.rotation.y = pos.rotY;
           scene.add(rig.root);
           entry = { shapeId: sp.assetId, rig };
           rigs.set(sp.id, entry);
         }
         hitProxies.push(entry.rig.hitProxy);
-      }
+      });
 
-      // Compute graceful framing distance when speaker count changes
-      const count = speakerList.length;
-      const targetZ =
-        count === 0 ? 8.2 : count === 1 ? 6.4 : count === 2 ? 7.4 : count === 3 ? 8.5 : Math.min(11.4, 8.0 + count * 0.55);
-      if (Math.abs(targetZ - desiredCamZ) > 0.05) {
-        desiredCamZ = targetZ;
-        cameraAutoAdjustActive = true;
-      }
-
-      emptyGuideGroup.visible = count === 0;
+      emptyGuideGroup.visible = speakerList.length === 0;
     };
 
-    // Raycasting pointer click / hover (strictly on simplified proxy layer 1)
+    // Raycast click & hover on simplified hit proxies
     let pointerDownX = 0;
     let pointerDownY = 0;
     let lastHoverCheck = 0;
@@ -480,8 +499,7 @@ export function AudioStage3D({
 
     const handlePointerUp = (e: PointerEvent) => {
       const moved = Math.hypot(e.clientX - pointerDownX, e.clientY - pointerDownY);
-      if (moved > 6) return; // orbit drag, not click
-
+      if (moved > 6) return;
       const rect = renderer.domElement.getBoundingClientRect();
       _pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       _pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -490,6 +508,8 @@ export function AudioStage3D({
       if (hits.length > 0) {
         const sid = hits[0].object.userData.speakerId as string | undefined;
         if (sid) {
+          userManualOrbit = false;
+          setCameraMoved(true);
           propsRef.current.onSelectSpeaker(sid);
           return;
         }
@@ -501,7 +521,6 @@ export function AudioStage3D({
       const now = performance.now();
       if (now - lastHoverCheck < 75) return;
       lastHoverCheck = now;
-
       const rect = renderer.domElement.getBoundingClientRect();
       _pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       _pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -515,53 +534,63 @@ export function AudioStage3D({
     renderer.domElement.addEventListener('pointermove', handlePointerMove);
 
     const handleResize = () => {
-      const w = container.clientWidth || window.innerWidth;
-      const h = container.clientHeight || window.innerHeight;
-      camera.aspect = w / h;
+      stageW = container.clientWidth || window.innerWidth;
+      stageH = container.clientHeight || window.innerHeight;
+      camera.aspect = stageW / stageH;
       camera.updateProjectionMatrix();
       applyPixelRatio();
-      renderer.setSize(w, h);
+      renderer.setSize(stageW, stageH);
     };
     window.addEventListener('resize', handleResize);
 
-    // Pre-compile shaders on real GPU only
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
     }
-
-    let lastFrameTime = performance.now();
-    let lastLedDrawTime = 0;
-    let frameId = 0;
-    let disposed = false;
-
-    const afterDraw = (cb: () => void) => {
-      const gl = renderer.getContext() as WebGL2RenderingContext;
-      const sync = gl.fenceSync ? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) : null;
-      gl.flush();
-      if (!sync) {
-        frameId = window.setTimeout(cb, 80);
-        return;
-      }
-      const poll = () => {
-        if (disposed) {
-          gl.deleteSync(sync);
-          return;
-        }
-        const state = gl.getSyncParameter(sync, gl.SYNC_STATUS);
-        if (state === gl.UNSIGNALED) {
-          frameId = window.setTimeout(poll, 5);
-        } else {
-          gl.deleteSync(sync);
-          frameId = window.setTimeout(cb, 80);
-        }
-      };
-      frameId = window.setTimeout(poll, 5);
-    };
 
     const reducedMotion =
       typeof window !== 'undefined' &&
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    let lastFrameTime = performance.now();
+    let lastWaveDrawTime = 0;
+    let lastCalloutEmit = 0;
+    let lastPerfEmit = performance.now();
+    let perfFrames = 0;
+    let frameId = 0;
+    let disposed = false;
+
+    const projectCallouts = (speakerList: SpeakerConfig[]) => {
+      const next: ProjectedCallout[] = [];
+      speakerList.forEach((sp, i) => {
+        const entry = rigs.get(sp.id);
+        if (!entry) return;
+        _projVec.copy(entry.rig.anchorLocal);
+        entry.rig.root.localToWorld(_projVec);
+        _projVec.project(camera);
+        if (_projVec.z > 1) return;
+
+        const anchorX = (_projVec.x * 0.5 + 0.5) * stageW;
+        const anchorY = (-_projVec.y * 0.5 + 0.5) * stageH;
+        const side: 'left' | 'right' =
+          speakerList.length === 2 ? (i === 0 ? 'left' : 'right') : anchorX < stageW * 0.5 ? 'left' : 'right';
+
+        const dx = side === 'left' ? -52 : 52;
+        const dy = -42;
+        const elbowX = Math.max(175, Math.min(stageW - 175, anchorX + dx));
+        const elbowY = Math.max(96, Math.min(stageH - 180, anchorY + dy));
+        const boxX = side === 'left' ? Math.max(20, elbowX - 180) : Math.min(stageW - 196, elbowX + 8);
+        const boxY = Math.max(80, elbowY - 26);
+
+        next.push({ id: sp.id, anchorX, anchorY, elbowX, elbowY, boxX, boxY, side });
+      });
+
+      // Prevent vertical overlap if viewport is narrow
+      if (next.length === 2 && Math.abs(next[0].boxX - next[1].boxX) < 190 && Math.abs(next[0].boxY - next[1].boxY) < 62) {
+        next[1].boxY = Math.min(stageH - 180, next[0].boxY + 66);
+      }
+      setCallouts(next);
+    };
 
     const tick = () => {
       if (disposed) return;
@@ -569,6 +598,7 @@ export function AudioStage3D({
       const now = performance.now();
       const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameTime) / 1000));
       lastFrameTime = now;
+      perfFrames += 1;
 
       const {
         speakers: curSpeakers,
@@ -579,13 +609,11 @@ export function AudioStage3D({
         sampleAudio: getAudio,
       } = propsRef.current;
 
-      // In eco / tray-minimized mode, skip 3D rendering to save CPU/GPU for Audio Engine
       if (isEco || document.hidden) {
         frameId = window.setTimeout(tick, 350);
         return;
       }
 
-      // During acoustic measurement, render calmly at low cadence (~6 fps) so audio thread keeps 100% priority
       if (isMeasuring) {
         controls.update();
         renderer.render(scene, camera);
@@ -594,141 +622,128 @@ export function AudioStage3D({
       }
 
       const theme = getStageTheme(curThemeId);
-      const dampAmt = 1 - Math.exp(-5.5 * dt);
+      const dampAmt = reducedMotion ? 1 : 1 - Math.exp(-5.5 * dt);
 
-      // Smoothly transition theme colors without restarting Audio Engine
-      _targetColor.setHex(theme.bgHex);
-      (scene.background as THREE.Color).lerp(_targetColor, dampAmt);
-      fog.color.lerp(_targetColor, dampAmt);
-      fog.density = THREE.MathUtils.damp(fog.density, theme.fogDensity, 5, dt);
-
-      floorMat.color.lerp(_targetColor.setHex(theme.floorHex), dampAmt);
-      floorMat.roughness = THREE.MathUtils.damp(floorMat.roughness, theme.floorRoughness, 5, dt);
-      floorMat.metalness = THREE.MathUtils.damp(floorMat.metalness, theme.floorMetalness, 5, dt);
-      deckMat.color.lerp(_targetColor.setHex(theme.plinthHex), dampAmt);
-      backWallMat.color.lerp(_targetColor.setHex(theme.wallHex), dampAmt);
-      keyLight.color.lerp(_targetColor.setHex(theme.keyLightHex), dampAmt);
-      hemiLight.color.lerp(_targetColor.setHex(theme.hemiSkyHex), dampAmt);
-      hemiLight.groundColor.lerp(_targetColor.setHex(theme.hemiGroundHex), dampAmt);
-      hemiLight.intensity = THREE.MathUtils.damp(hemiLight.intensity, theme.hemiIntensity, 5, dt);
-      rimLight.color.lerp(_targetColor.setHex(theme.rimLightHex), dampAmt);
-      fillAccentLight.color.lerp(_targetColor.setHex(theme.accentHex), dampAmt);
-      stageRimMat.color.lerp(_targetColor.setHex(theme.accentHex), dampAmt);
-      stageRimMat.emissive.lerp(_targetColor.setHex(theme.accentHex), dampAmt);
-      emptyGuideMat.color.lerp(_targetColor.setHex(theme.accentHex), dampAmt);
-      emptyGuideMat.emissive.lerp(_targetColor.setHex(theme.accentHex), dampAmt);
+      // Keep Luxury Studio tuned closely to refs/01-stage.png while preserving all other themes
+      if (curThemeId === 'luxury-studio') {
+        (scene.background as THREE.Color).lerp(_targetColor.setHex(0x0f0e0d), dampAmt);
+        fog.color.lerp(_targetColor.setHex(0x0f0e0d), dampAmt);
+        backWallMat.color.lerp(_targetColor.setHex(0x141210), dampAmt);
+        floorMat.color.lerp(_targetColor.setHex(0x151413), dampAmt);
+      } else {
+        (scene.background as THREE.Color).lerp(_targetColor.setHex(theme.bgHex), dampAmt);
+        fog.color.lerp(_targetColor.setHex(theme.fogHex), dampAmt);
+        backWallMat.color.lerp(_targetColor.setHex(theme.wallHex), dampAmt);
+        floorMat.color.lerp(_targetColor.setHex(theme.floorHex), dampAmt);
+      }
 
       syncSceneSpeakers(curSpeakers, theme.plinthHex);
 
-      // Sample REAL audio telemetry (zero fake random animation!)
+      // Sample REAL audio telemetry (zero fake animation!)
       const { telemetry, speakerLevels } = getAudio();
+      const rmsGlow = telemetry.hasSignal ? telemetry.rms : 0;
+      rimLight.intensity = 1.85 + rmsGlow * 0.75;
+      leftWoodGlow.intensity = 1.35 + rmsGlow * 0.65;
+      rightWoodGlow.intensity = 1.35 + rmsGlow * 0.65;
 
-      // Gentle reactive stage lighting strictly from real audio bass energy
-      const bassBoost = telemetry.hasSignal ? telemetry.bass : 0;
-      keyLight.intensity = theme.keyLightIntensity + bassBoost * 0.45;
-      rimLight.intensity = theme.rimLightIntensity + bassBoost * 1.1;
-      fillAccentLight.intensity = 1.6 + bassBoost * 2.2;
-      stageRimMat.emissiveIntensity = 0.22 + bassBoost * 0.95;
-
-      // Update speaker positions, real woofer excursion, and status colors
-      for (const sp of curSpeakers) {
+      // Update speaker placement, status dimming, and real subtle cove/LED brightness (NO ballooning!)
+      curSpeakers.forEach((sp, i) => {
         const entry = rigs.get(sp.id);
-        if (!entry) continue;
+        if (!entry) return;
         const rig = entry.rig;
+        const pos = getHeroPositionForSpeaker(sp, i, curSpeakers.length);
 
-        // Smooth positional interpolation on stage
-        rig.root.position.x = THREE.MathUtils.damp(rig.root.position.x, sp.stagePosition.x, 6.5, dt);
-        rig.root.position.z = THREE.MathUtils.damp(rig.root.position.z, sp.stagePosition.z, 6.5, dt);
-        rig.root.rotation.y = THREE.MathUtils.damp(rig.root.rotation.y, sp.stagePosition.rotationY, 6.5, dt);
-
-        // Smooth entrance scale-in
-        const targetScale = selId === sp.id ? 1.05 : 1.0;
-        rig.root.scale.x = THREE.MathUtils.damp(rig.root.scale.x, targetScale, 8, dt);
-        rig.root.scale.y = THREE.MathUtils.damp(rig.root.scale.y, targetScale, 8, dt);
-        rig.root.scale.z = THREE.MathUtils.damp(rig.root.scale.z, targetScale, 8, dt);
+        rig.root.position.x = THREE.MathUtils.damp(rig.root.position.x, pos.x, 7, dt);
+        rig.root.position.z = THREE.MathUtils.damp(rig.root.position.z, pos.z, 7, dt);
+        rig.root.rotation.y = THREE.MathUtils.damp(rig.root.rotation.y, pos.rotY, 7, dt);
 
         const isDisconnected = sp.status === 'DISCONNECTED' || sp.status === 'ERROR';
         const isMuted = sp.muted || sp.status === 'MUTED';
         const spLevel = isDisconnected || isMuted ? 0 : (speakerLevels[sp.id] ?? 0);
 
-        // Grayscale / dimmed treatment for disconnected or muted speaker
-        for (let i = 0; i < rig.bodyMaterials.length; i++) {
-          const mat = rig.bodyMaterials[i];
-          mat.color.lerp(isDisconnected ? _greyColor : rig.originalColors[i], dampAmt);
+        for (let m = 0; m < rig.bodyMaterials.length; m++) {
+          const mat = rig.bodyMaterials[m];
+          const orig = rig.originalColors[m];
+          if (orig) mat.color.lerp(isDisconnected ? _greyColor : orig, dampAmt);
         }
 
-        // Pedestal LED halo reflects selection + real per-speaker signal level
-        const haloColor = isDisconnected
-          ? 0xef4444
-          : selId === sp.id
-            ? 0xffffff
-            : isMuted
-              ? 0x4b5563
-              : rig.accentHex;
-        rig.pedestalRingMat.color.lerp(_targetColor.setHex(haloColor), dampAmt);
-        rig.pedestalRingMat.emissive.lerp(_targetColor.setHex(haloColor), dampAmt);
+        // Subtle brass pedestal rim highlight when selected or active
+        const rimTarget = isDisconnected ? 0xef4444 : selId === sp.id ? 0xffd28a : 0xe3a857;
+        rig.pedestalRingMat.color.lerp(_targetColor.setHex(rimTarget), dampAmt);
         rig.pedestalRingMat.emissiveIntensity = isDisconnected
-          ? 0.18
+          ? 0.08
           : selId === sp.id
-            ? 1.15
-            : isMuted
-              ? 0.08
-              : 0.25 + spLevel * 1.4;
+            ? 0.42
+            : 0.12 + spLevel * 0.25;
 
-        // Per-speaker LEDs react strictly to real audio output level
+        // Real RMS softly modulates Sony indirect amber cove lighting (never bloats enclosure!)
+        const ledBoost = isDisconnected || isMuted ? 0.18 : 1.35 + spLevel * 1.45;
         for (const lm of rig.ledMaterials) {
-          lm.emissiveIntensity = isDisconnected || isMuted ? 0.05 : 0.28 + spLevel * 1.65;
+          lm.emissiveIntensity = ledBoost;
         }
+        for (const cl of rig.coveLights) {
+          cl.intensity = isDisconnected || isMuted ? 0.08 : 0.55 + spLevel * 0.65;
+        }
+      });
 
-        // Physical woofer cone excursion driven by real bass energy * per-speaker level (disabled under reduced-motion)
-        const punch =
-          reducedMotion || isDisconnected || isMuted || !telemetry.hasSignal
-            ? 0
-            : telemetry.bass * Math.max(0.25, spLevel) * 0.055;
-        for (let i = 0; i < rig.bassCones.length; i++) {
-          const cone = rig.bassCones[i];
-          const baseScale = rig.baseConeScales[i];
-          const basePos = rig.baseConePositions[i];
-          cone.scale.set(
-            baseScale.x + punch * 0.85,
-            baseScale.y + punch * 0.85,
-            baseScale.z + punch * 1.6,
-          );
-          cone.position.z = basePos.z + punch * 0.25;
+      // Gentle camera framing: either full hero stage or subtle close-up on selected speaker
+      if (!userManualOrbit) {
+        const selEntry = selId ? rigs.get(selId) : null;
+        if (selEntry) {
+          const p = selEntry.rig.root.position;
+          const isBose = selEntry.shapeId === 'bose-compact';
+          _desiredTarget.set(p.x, isBose ? 0.46 : 0.92, p.z);
+          _desiredCamPos.set(p.x * 0.72, isBose ? 0.74 : 1.15, p.z + (isBose ? 2.55 : 3.45));
+        } else {
+          const aspectScale = stageW / Math.max(1, stageH) < 1.35 ? 1.15 : 1.0;
+          const countZ =
+            curSpeakers.length === 0 ? 5.3 : curSpeakers.length === 1 ? 4.5 : curSpeakers.length === 2 ? 5.25 : 6.2;
+          _desiredTarget.set(0, 0.56, 0.08);
+          _desiredCamPos.set(0, 1.02, countZ * aspectScale);
         }
+        const camDamp = reducedMotion ? 1 : 1 - Math.exp(-4.5 * dt);
+        camera.position.lerp(_desiredCamPos, camDamp);
+        controls.target.lerp(_desiredTarget, camDamp);
       }
 
-      // Smooth camera distance adjustment when speaker count changes
-      if (cameraAutoAdjustActive) {
-        camera.position.z = THREE.MathUtils.damp(camera.position.z, desiredCamZ, 3.2, dt);
-        if (Math.abs(camera.position.z - desiredCamZ) < 0.04) {
-          cameraAutoAdjustActive = false;
-        }
-      }
-
-      // Update LED backdrop canvas at ~20fps (crisp & low CPU)
-      if (now - lastLedDrawTime > (isSoftwareGl ? 140 : 45)) {
-        lastLedDrawTime = now;
-        drawLedScreen(telemetry, theme.accentCss, theme.ledBgHex, curSpeakers.length > 0);
+      // Update wall audio waveform ribbon (~24 fps when playing, calm low cadence when idle)
+      const waveInterval = isSoftwareGl ? 150 : telemetry.hasSignal ? 40 : 250;
+      if (now - lastWaveDrawTime > waveInterval) {
+        lastWaveDrawTime = now;
+        drawWallWaveform(telemetry, theme.accentCss);
       }
 
       controls.update();
       renderer.render(scene, camera);
 
+      // Update 3D-projected floating leader-line speaker labels (~18 fps, zero layout thrash)
+      if (now - lastCalloutEmit > 55) {
+        lastCalloutEmit = now;
+        projectCallouts(curSpeakers);
+      }
+
+      // Report real WebGL performance metrics once per second
+      if (now - lastPerfEmit >= 1000) {
+        const elapsed = now - lastPerfEmit;
+        propsRef.current.onPerfMetrics?.({
+          fps: Math.round((perfFrames * 1000) / elapsed),
+          frameTimeMs: Math.round((elapsed / Math.max(1, perfFrames)) * 10) / 10,
+          drawCalls: renderer.info.render.calls,
+          triangles: renderer.info.render.triangles,
+          textures: renderer.info.memory.textures,
+        });
+        perfFrames = 0;
+        lastPerfEmit = now;
+      }
+
       if (isSoftwareGl) {
-        afterDraw(tick);
+        frameId = window.setTimeout(tick, 90);
       } else {
         frameId = requestAnimationFrame(tick);
       }
     };
 
-    // Draw initial backdrop cleanly before starting loop
-    drawLedScreen(
-      propsRef.current.sampleAudio().telemetry,
-      initialTheme.accentCss,
-      initialTheme.ledBgHex,
-      propsRef.current.speakers.length > 0,
-    );
+    drawWallWaveform(propsRef.current.sampleAudio().telemetry, initialTheme.accentCss);
     propsRef.current.onStageReady?.();
     tick();
 
@@ -752,45 +767,143 @@ export function AudioStage3D({
       rigs.clear();
 
       textures.dispose();
-      ledTexture.dispose();
+      waveTexture.dispose();
       envTarget.dispose();
       slatGeo.dispose();
       slatMat.dispose();
       floor.geometry.dispose();
       floorMat.dispose();
-      deck.geometry.dispose();
-      deckMat.dispose();
-      stageRim.geometry.dispose();
-      stageRimMat.dispose();
       backWall.geometry.dispose();
       backWallMat.dispose();
-      screenFrame.geometry.dispose();
-      screenFrameMat.dispose();
-      screenMesh.geometry.dispose();
-      screenMat.dispose();
+      wavePlane.geometry.dispose();
+      waveMat.dispose();
+      outerGuide.geometry.dispose();
+      emptyGuideMat.dispose();
       renderer.dispose();
     };
   }, []);
 
   if (webglError) {
     return (
-      <div className="w-full h-full flex items-center justify-center bg-[#0B0D10] text-[#A1A6B0] px-6 text-center">
+      <div className="w-full h-full flex flex-col items-center justify-center bg-[#101216] text-[#A9B0BE] px-6 text-center gap-4">
         <div className="max-w-md space-y-2">
-          <h2 className="text-lg font-semibold text-[#F4F4F6] font-[var(--font-display)]">
-            Sân khấu 3D tạm không khả dụng
+          <h2 className="text-lg font-semibold text-[#F5F2EB]" style={{ fontFamily: 'var(--font-display)' }}>
+            Sân khấu 3D tạm dừng
           </h2>
           <p className="text-sm leading-relaxed">{webglError}</p>
         </div>
+        {speakers.length > 0 && (
+          <div className="flex flex-wrap justify-center gap-3">
+            {speakers.map((sp) => (
+              <div key={sp.id} className="rounded-xl bg-[#1A1E24] border border-white/10 px-4 py-3 text-left min-w-[200px] space-y-2">
+                <p className="text-xs font-semibold text-[#F5F2EB]">{(sp.customName || sp.name).replace(' (Xem trước 3D)', '')}</p>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={sp.muted ? 0 : Math.round(sp.volume * 100)}
+                  onChange={(e) => onUpdateSpeakerVolume?.(sp.id, Number(e.target.value) / 100, false)}
+                  className="studio-slider w-full"
+                />
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     );
   }
 
   return (
-    <div
-      ref={mountRef}
-      className="relative w-full h-full select-none"
-      data-testid="audio-stage-mount"
-      aria-label="Sân khấu loa 3D thời gian thực"
-    />
+    <div className="relative w-full h-full select-none" data-testid="audio-stage-mount">
+      <div ref={mountRef} className="w-full h-full" aria-label="Sân khấu loa 3D thời gian thực" />
+
+      {/* 3D-Projected Floating Speaker Callouts with Crisp Leader Lines (matching refs/01-stage.png!) */}
+      {callouts.length > 0 && !measuringPaused && (
+        <div className="pointer-events-none absolute inset-0 overflow-hidden z-10">
+          <svg className="absolute inset-0 w-full h-full" aria-hidden="true">
+            {callouts.map((c) => (
+              <g key={c.id}>
+                <polyline
+                  points={`${c.anchorX},${c.anchorY} ${c.elbowX},${c.elbowY} ${c.side === 'left' ? c.elbowX - 18 : c.elbowX + 18},${c.elbowY}`}
+                  fill="none"
+                  stroke="rgba(245,242,235,0.62)"
+                  strokeWidth="1.2"
+                />
+                <circle cx={c.anchorX} cy={c.anchorY} r="3" fill="#F5F2EB" />
+              </g>
+            ))}
+          </svg>
+
+          {callouts.map((c) => {
+            const sp = speakers.find((s) => s.id === c.id);
+            if (!sp) return null;
+            const cleanName = (sp.customName || sp.name)
+              .replace(' (Demo)', '')
+              .replace(' (Xem trước 3D)', '');
+            const isSel = selectedSpeakerId === sp.id;
+            const offline = sp.status === 'DISCONNECTED' || sp.status === 'ERROR';
+
+            return (
+              <div
+                key={c.id}
+                style={{ left: `${c.boxX}px`, top: `${c.boxY}px` }}
+                className="pointer-events-auto absolute w-[176px] space-y-1.5"
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectSpeaker(isSel ? null : sp.id)}
+                  className="flex items-center gap-1.5 text-left group max-w-full"
+                >
+                  {sp.muted ? (
+                    <VolumeX className="w-3.5 h-3.5 text-[#9EA6B5] shrink-0" />
+                  ) : (
+                    <Volume2 className={`w-3.5 h-3.5 shrink-0 ${offline ? 'text-red-400' : 'text-[#F5F2EB]'}`} />
+                  )}
+                  <span
+                    className={`text-xs sm:text-[13px] font-semibold truncate drop-shadow transition-colors ${
+                      isSel ? 'text-[#FFB55C]' : 'text-[#F5F2EB] group-hover:text-[#FFB55C]'
+                    }`}
+                  >
+                    {cleanName}
+                  </span>
+                </button>
+
+                {/* Inline Real Endpoint Volume Slider (warm amber fill matching refs/01-stage.png!) */}
+                <div className="flex items-center gap-2">
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={sp.muted ? 0 : Math.round(sp.volume * 100)}
+                    aria-label={`Âm lượng ${cleanName}`}
+                    onChange={(e) => {
+                      onUpdateSpeakerVolume?.(sp.id, Number(e.target.value) / 100, false);
+                    }}
+                    style={{
+                      background: `linear-gradient(to right, #FFB55C ${sp.muted ? 0 : Math.round(sp.volume * 100)}%, rgba(255,255,255,0.20) ${sp.muted ? 0 : Math.round(sp.volume * 100)}%)`,
+                      height: '4px',
+                      borderRadius: '9999px',
+                    }}
+                    className="studio-slider studio-slider-amber flex-1 min-w-0"
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Subtle "Toàn cảnh" Reset View Pill when camera has orbited or zoomed onto a speaker */}
+      {(cameraMoved || selectedSpeakerId) && !measuringPaused && (
+        <button
+          type="button"
+          onClick={() => resetCameraFnRef.current?.()}
+          className="absolute top-16 left-5 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#1A1E24]/90 hover:bg-white/14 border border-white/12 text-xs text-[#F5F2EB] transition-colors"
+        >
+          <RotateCcw className="w-3.5 h-3.5 text-[#FFB55C]" />
+          Toàn cảnh
+        </button>
+      )}
+    </div>
   );
 }

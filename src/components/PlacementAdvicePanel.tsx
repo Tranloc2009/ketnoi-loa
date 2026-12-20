@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
-  CheckCircle2,
-  Compass,
-  MoveRight,
+  ChevronDown,
+  ChevronUp,
   RefreshCw,
   ShieldAlert,
   Sparkles,
@@ -25,9 +24,10 @@ import {
   validatePlacementAdvice,
   type RoomLayoutInput,
 } from '../audio/placementAdvisor';
+import { RoomDesigner3D } from '../stage/RoomDesigner3D';
 
 interface PlacementAdvicePanelProps {
-  profile: RoomProfileV3;
+  profile: RoomProfileV3 | null;
   nameA: string;
   nameB: string;
   nativeUrl: string;
@@ -39,19 +39,6 @@ interface PlacementAdvicePanelProps {
   onKeepCurrent?: () => void;
   onOpenCkeySettings?: () => void;
 }
-
-const CONFIDENCE_VI: Record<NativePlacementAdvice['confidence'], { label: string; cls: string }> = {
-  high: { label: 'Độ chắc chắn cao', cls: 'bg-[#34D399]/16 text-[#34D399] border-[#34D399]/30' },
-  medium: { label: 'Độ chắc chắn vừa', cls: 'bg-[#FFB55C]/16 text-[#FFB55C] border-[#FFB55C]/30' },
-  low: { label: 'Gợi ý thận trọng', cls: 'bg-white/8 text-[#B7BDC9] border-white/15' },
-};
-
-const SPEAKER_LABEL: Record<NativePlacementAdvice['speaker'], string> = {
-  sony: 'Sony (giữ bass)',
-  bose: 'Bose (trung / cao)',
-  both: 'Cả hai loa',
-  none: 'Giữ nguyên vị trí',
-};
 
 const LAYOUT_STORAGE_KEY = 'syncbeat:room-layout:v31';
 
@@ -72,6 +59,33 @@ function loadSavedLayout(): RoomLayoutInput {
   }
 }
 
+function shortHeadlineForAdvice(advice: NativePlacementAdvice, nameA: string, nameB: string): string {
+  const sp =
+    advice.speaker === 'sony'
+      ? nameA.split(' ')[0] || 'Sony'
+      : advice.speaker === 'bose'
+        ? nameB.split(' ')[0] || 'Bose'
+        : 'hai loa';
+  if (advice.action === 'keep') return 'Giữ nguyên vị trí hiện tại';
+  if (advice.action === 'remeasure') return 'Cần đo thêm để tư vấn';
+  if (advice.action === 'ask_layout') return `Kiểm tra vị trí ${sp}`;
+  if (advice.action === 'try_rotate') return `Xoay mặt ${sp} về ghế nghe`;
+  switch (advice.direction) {
+    case 'away_from_corner':
+      return `Dịch ${sp} ra khỏi góc`;
+    case 'away_from_wall':
+      return `Kéo ${sp} cách tường hơn`;
+    case 'forward_edge':
+      return `Đưa ${sp} ra mép kệ`;
+    case 'closer_to_wall':
+      return `Đặt ${sp} gần tường hơn`;
+    case 'widen':
+      return `Tách ${sp} rộng hơn`;
+    default:
+      return `Thử dịch nhẹ ${sp}`;
+  }
+}
+
 export function PlacementAdvicePanel({
   profile,
   nameA,
@@ -86,8 +100,9 @@ export function PlacementAdvicePanel({
   onOpenCkeySettings,
 }: PlacementAdvicePanelProps) {
   const [layout, setLayout] = useState<RoomLayoutInput>(loadSavedLayout);
+  const [viewMode, setViewMode] = useState<'3d' | 'top'>('3d');
   const [draggingNode, setDraggingNode] = useState<'sony' | 'bose' | 'seat' | null>(null);
-  const [showMapEditor, setShowMapEditor] = useState(false);
+  const [showOptions, setShowOptions] = useState(false);
   const [dismissedMove, setDismissedMove] = useState(false);
 
   // Optional EXIF-stripped photo state (strictly opt-in + verified vision model)
@@ -109,11 +124,29 @@ export function PlacementAdvicePanel({
     }
   }, [layout]);
 
-  const metrics = useMemo(() => buildSanitizedAdvisorMetrics(profile), [profile]);
-  const localAdvice = useMemo(
-    () => computeLocalPlacementAdvice(metrics, layout),
-    [metrics, layout],
+  const metrics = useMemo(
+    () => (profile ? buildSanitizedAdvisorMetrics(profile) : null),
+    [profile],
   );
+
+  const localAdvice = useMemo<NativePlacementAdvice>(() => {
+    if (!metrics) {
+      return {
+        action: 'remeasure',
+        speaker: 'none',
+        direction: 'none',
+        trialCm: null,
+        evidence: ['no_measurement_yet'],
+        reasonVi: 'Chưa có số đo phòng thực tế. Bạn có thể kéo thử vị trí Sony, Bose và ghế nghe trong phòng 3D minh họa.',
+        instructionVi: 'Bấm "Đo lại" để quét QR bằng iPhone và nhận gợi ý bố trí dựa trên âm học thật của phòng.',
+        verifyVi: 'Mọi gợi ý dịch loa sẽ chỉ dựa trên số đo thực tế sau khi đo.',
+        confidence: 'low',
+        source: 'local-fallback',
+        fallbackReason: null,
+      };
+    }
+    return computeLocalPlacementAdvice(metrics, layout);
+  }, [metrics, layout]);
 
   const activeAdvice = useMemo<NativePlacementAdvice>(() => {
     if (dismissedMove) {
@@ -123,9 +156,9 @@ export function PlacementAdvicePanel({
         direction: 'none',
         trialCm: null,
         evidence: ['user_cannot_move'],
-        reasonVi: 'Bạn đã chọn giữ vị trí loa hiện tại — SYNCBEAT tiếp tục giữ nguyên cấu hình DSP đã cân.',
-        instructionVi: 'Giữ nguyên hai loa tại chỗ. Nếu muốn tăng độ rõ lời hoặc bass, dùng preset nhanh ngay phía trên.',
-        verifyVi: 'Bất cứ lúc nào đổi vị trí loa, chỉ cần quét QR lại một lần.',
+        reasonVi: 'Đã giữ nguyên vị trí loa hiện tại và duy trì cấu hình DSP đã cân.',
+        instructionVi: 'Bạn không cần di chuyển loa. Có thể đổi nhanh Tự nhiên / Bass sâu / Rõ lời ngay trên thanh nhạc.',
+        verifyVi: 'Khi nào đổi vị trí loa, chỉ cần quét QR lại một lần.',
         confidence: 'high',
         source: 'local-fallback',
         fallbackReason: null,
@@ -134,21 +167,28 @@ export function PlacementAdvicePanel({
     return aiAdvice ?? localAdvice;
   }, [aiAdvice, localAdvice, dismissedMove]);
 
-  const ghostArrow = useMemo(
-    () => computeGhostArrowTarget(activeAdvice, layout),
-    [activeAdvice, layout],
-  );
+  const ghostArrow = useMemo(() => {
+    const target = computeGhostArrowTarget(activeAdvice, layout);
+    if (!target || (activeAdvice.speaker !== 'sony' && activeAdvice.speaker !== 'bose')) return null;
+    const distanceLabel = activeAdvice.trialCm
+      ? `${activeAdvice.trialCm[0]}–${activeAdvice.trialCm[1]} cm`
+      : undefined;
+    return {
+      ...target,
+      speaker: activeAdvice.speaker,
+      distanceLabel,
+    };
+  }, [activeAdvice, layout]);
 
   const activeModelInfo = useMemo(() => {
     if (!ckeyStatus?.model) return null;
     return ckeyModels.find((m) => m.id === ckeyStatus.model) ?? null;
   }, [ckeyStatus?.model, ckeyModels]);
 
-  // Never guess vision support: only enable photo upload if model is verified as vision-capable
   const visionVerified = Boolean(ckeyStatus?.configured && activeModelInfo?.supportsVision === true);
 
   const handleRequestCkey = useCallback(async () => {
-    if (!ckeyStatus?.configured || aiBusy) return;
+    if (!ckeyStatus?.configured || !metrics || aiBusy) return;
     setAiBusy(true);
     setAiError(null);
     setDismissedMove(false);
@@ -173,37 +213,24 @@ export function PlacementAdvicePanel({
         },
         nativeUrl,
       );
-
       if (res?.ok && res.advice) {
         const validated = validatePlacementAdvice(res.advice);
         if (validated) {
           setAiAdvice(validated);
           onAdviceChange?.(validated);
-          if (validated.fallbackReason) {
-            setAiError(validated.fallbackReason);
-          }
+          if (validated.fallbackReason) setAiError(validated.fallbackReason);
         } else {
-          setAiError('Phản hồi AI không đúng chuẩn — đang hiển thị tư vấn cục bộ an toàn.');
+          setAiError('Phản hồi AI không đúng chuẩn — đang dùng tư vấn cục bộ an toàn.');
         }
       } else {
         setAiError(res?.error ?? 'Không gọi được CKEY — đang hiển thị tư vấn cục bộ.');
       }
     } catch {
-      setAiError('Không thể kết nối dịch vụ CKEY cục bộ — đang hiển thị tư vấn offline.');
+      setAiError('Không kết nối được dịch vụ CKEY cục bộ — đang dùng tư vấn offline.');
     } finally {
       setAiBusy(false);
     }
-  }, [
-    ckeyStatus,
-    aiBusy,
-    visionVerified,
-    photoConsent,
-    photoDataUrl,
-    metrics,
-    layout,
-    nativeUrl,
-    onAdviceChange,
-  ]);
+  }, [ckeyStatus, metrics, aiBusy, visionVerified, photoConsent, photoDataUrl, layout, nativeUrl, onAdviceChange]);
 
   const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     if (!draggingNode || !svgRef.current) return;
@@ -232,180 +259,170 @@ export function PlacementAdvicePanel({
     }
   };
 
-  const confMeta = CONFIDENCE_VI[activeAdvice.confidence];
   const isAiSource = activeAdvice.source === 'ckey' || activeAdvice.source === 'ckey-cache';
+  const headline = shortHeadlineForAdvice(activeAdvice, nameA, nameB);
 
-  const W = 320;
-  const H = 210;
-  const px = (nx: number) => Math.round(nx * W);
-  const py = (ny: number) => Math.round(ny * H);
+  const W = 280;
+  const H = 200;
+  const px = (nx: number) => Math.round(14 + nx * (W - 28));
+  const py = (ny: number) => Math.round(14 + ny * (H - 28));
 
   return (
     <div
-      className="rounded-2xl bg-[#1A1E24] border border-white/10 p-4 space-y-4 text-[#F5F2EB]"
+      className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch text-[#F5F2EB]"
       data-testid="placement-advice-panel"
     >
-      {/* Header + Source Badge */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <Compass className="w-4 h-4 text-[#FFB55C] shrink-0" />
-          <h3 className="text-sm font-semibold">Gợi ý đặt loa</h3>
-          <span
-            className={`px-2 py-0.5 rounded-full text-[11px] font-medium border ${
-              isAiSource
-                ? 'bg-[#FFB55C]/15 text-[#FFB55C] border-[#FFB55C]/30'
-                : 'bg-white/6 text-[#B7BDC9] border-white/12'
-            }`}
-          >
-            {isAiSource
-              ? activeAdvice.source === 'ckey-cache'
-                ? 'AI CKEY (đã lưu)'
-                : 'AI CKEY'
-              : 'Tư vấn cục bộ'}
-          </span>
+      {/* Left 7 cols: Interactive 3D Cutaway Room Designer matching refs/03-room.png */}
+      <div className="lg:col-span-7 flex flex-col gap-2.5">
+        <RoomDesigner3D
+          layout={layout}
+          onLayoutChange={setLayout}
+          ghostArrow={ghostArrow}
+          nameA={nameA}
+          nameB={nameB}
+          viewMode={viewMode}
+          onViewModeChange={setViewMode}
+        />
+
+        {/* Room Size / Corner Context Bar directly below 3D cutaway */}
+        <div className="rounded-xl bg-[#1A1E24] border border-white/8 px-3.5 py-2.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer text-[#D4D9E2]">
+                <input
+                  type="checkbox"
+                  checked={layout.sonyNearCorner}
+                  onChange={(e) => setLayout((p) => ({ ...p, sonyNearCorner: e.target.checked }))}
+                  className="accent-[#FFB55C]"
+                />
+                <span>Sony sát góc</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer text-[#D4D9E2]">
+                <input
+                  type="checkbox"
+                  checked={layout.boseObstructed}
+                  onChange={(e) => setLayout((p) => ({ ...p, boseObstructed: e.target.checked }))}
+                  className="accent-[#FFB55C]"
+                />
+                <span>Bose bị che</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer text-[#D4D9E2]">
+                <input
+                  type="checkbox"
+                  checked={layout.hasDimensions}
+                  onChange={(e) =>
+                    setLayout((p) => ({
+                      ...p,
+                      hasDimensions: e.target.checked,
+                      widthM: e.target.checked ? (p.widthM ?? 4.2) : null,
+                      lengthM: e.target.checked ? (p.lengthM ?? 3.8) : null,
+                    }))
+                  }
+                  className="accent-[#FFB55C]"
+                />
+                <span>Nhập kích thước phòng</span>
+              </label>
+            </div>
+
+            {layout.hasDimensions && (
+              <div className="flex items-center gap-1.5 font-mono text-xs">
+                <input
+                  type="number"
+                  min={2}
+                  max={15}
+                  step={0.1}
+                  value={layout.widthM ?? ''}
+                  onChange={(e) =>
+                    setLayout((p) => ({ ...p, widthM: e.target.value ? Number(e.target.value) : null }))
+                  }
+                  aria-label="Chiều rộng phòng (mét)"
+                  className="w-16 rounded-lg bg-[#101216] border border-white/12 px-2 py-1 text-xs"
+                />
+                <span className="text-[#8D96A5]">×</span>
+                <input
+                  type="number"
+                  min={2}
+                  max={20}
+                  step={0.1}
+                  value={layout.lengthM ?? ''}
+                  onChange={(e) =>
+                    setLayout((p) => ({ ...p, lengthM: e.target.value ? Number(e.target.value) : null }))
+                  }
+                  aria-label="Chiều dài phòng (mét)"
+                  className="w-16 rounded-lg bg-[#101216] border border-white/12 px-2 py-1 text-xs"
+                />
+                <span className="text-[#8D96A5]">m</span>
+              </div>
+            )}
+          </div>
         </div>
-        <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium border ${confMeta.cls}`}>
-          {confMeta.label}
-        </span>
       </div>
 
-      {/* Primary Prioritized Card */}
-      <div className="rounded-xl bg-[#101216] border border-white/8 p-3.5 space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs font-semibold text-[#FFB55C]">
-            {SPEAKER_LABEL[activeAdvice.speaker]}
-          </span>
-          {activeAdvice.trialCm && (
-            <span className="px-2 py-0.5 rounded-md bg-[#FFB55C]/14 text-[#FFB55C] font-mono text-[11px]">
-              Dịch thử {activeAdvice.trialCm[0]}–{activeAdvice.trialCm[1]} cm
-            </span>
-          )}
-        </div>
-        <p className="text-sm font-medium leading-relaxed text-[#F5F2EB]">
-          {activeAdvice.instructionVi}
-        </p>
-        <p className="text-xs text-[#A9B0BE] leading-relaxed">
-          <strong className="text-[#D4D9E2]">Lý do:</strong> {activeAdvice.reasonVi}
-        </p>
-        <p className="text-xs text-[#34D399]/90 leading-relaxed">
-          <strong className="text-[#34D399]">Cách kiểm chứng:</strong> {activeAdvice.verifyVi}
-        </p>
-
-        {/* Action Row: 3 clear choices */}
-        <div className="flex flex-wrap items-center gap-2 pt-1">
-          {activeAdvice.action !== 'keep' && !dismissedMove && (
-            <button
-              type="button"
-              onClick={() => onTryMoveAndRemeasure(activeAdvice)}
-              className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-[#FFB55C] hover:bg-[#FFC47A] text-[#101216] text-xs font-semibold transition-colors"
-            >
-              <MoveRight className="w-3.5 h-3.5" />
-              Thử vị trí này
-            </button>
-          )}
-          {!dismissedMove && activeAdvice.action !== 'keep' && (
-            <button
-              type="button"
-              onClick={() => setDismissedMove(true)}
-              className="inline-flex items-center min-h-[40px] px-3.5 py-2 rounded-xl bg-white/8 hover:bg-white/14 text-[#F5F2EB] text-xs font-medium transition-colors"
-            >
-              Không tiện di chuyển
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => {
-              setDismissedMove(false);
-              onKeepCurrent?.();
-            }}
-            className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-white/6 hover:bg-white/12 text-[#D4D9E2] text-xs font-medium transition-colors"
-          >
-            <CheckCircle2 className="w-3.5 h-3.5 text-[#34D399]" />
-            Giữ như cũ
-          </button>
-        </div>
-      </div>
-
-      {/* Subtle Map + AI Refresh Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={() => setShowMapEditor((v) => !v)}
-          className="text-xs font-medium text-[#FFB55C] hover:underline"
-        >
-          {showMapEditor ? 'Ẩn sơ đồ phòng' : 'Mở sơ đồ phòng & vị trí loa'}
-        </button>
-
-        <div className="flex items-center gap-2">
-          {ckeyStatus?.configured ? (
-            <button
-              type="button"
-              disabled={aiBusy}
-              onClick={() => void handleRequestCkey()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FFB55C]/14 hover:bg-[#FFB55C]/24 border border-[#FFB55C]/30 text-[#FFB55C] text-xs font-medium disabled:opacity-50 transition-colors"
-            >
-              {aiBusy ? (
-                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Sparkles className="w-3.5 h-3.5" />
-              )}
-              {aiBusy ? 'Đang hỏi AI CKEY…' : 'Phân tích bằng AI CKEY'}
-            </button>
-          ) : (
-            onOpenCkeySettings && (
+      {/* Right 5 cols: Luxury Minimalist AI Placement Card matching refs/03-room.png */}
+      <div className="lg:col-span-5 rounded-2xl bg-[#1A1E24] border border-white/10 p-4 sm:p-5 flex flex-col justify-between gap-3.5">
+        <div className="space-y-3">
+          {/* Card Header */}
+          <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-white/8">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-[#FFB55C]" />
+              <span className="text-sm font-semibold text-[#F5F2EB]">
+                {isAiSource ? 'Gợi ý AI' : 'Gợi ý cục bộ'}
+              </span>
+            </div>
+            {ckeyStatus?.configured && metrics ? (
               <button
                 type="button"
-                onClick={onOpenCkeySettings}
-                className="text-xs text-[#9EA6B5] hover:text-[#FFB55C] transition-colors"
+                disabled={aiBusy}
+                onClick={() => void handleRequestCkey()}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#FFB55C] hover:underline disabled:opacity-50"
               >
-                Thiết lập CKEY một lần →
+                <RefreshCw className={`w-3 h-3 ${aiBusy ? 'animate-spin' : ''}`} />
+                {aiBusy ? 'Đang phân tích…' : 'Hỏi AI CKEY'}
               </button>
-            )
-          )}
-        </div>
-      </div>
-
-      {aiError && (
-        <p className="text-[11px] text-[#FBBF24] bg-[#FBBF24]/10 border border-[#FBBF24]/25 rounded-lg px-3 py-2">
-          {aiError}
-        </p>
-      )}
-
-      {/* Expandable Top-Down Room Map + Optional Vision Photo */}
-      {showMapEditor && (
-        <div className="space-y-3 pt-1 border-t border-white/8">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-            <span className="font-medium text-[#D4D9E2]">
-              Sơ đồ phòng nhìn từ trên xuống (kéo biểu tượng để đặt đúng chỗ)
-            </span>
-            <span
-              className={`px-2 py-0.5 rounded-md border ${
-                layout.hasDimensions
-                  ? 'bg-[#34D399]/12 text-[#34D399] border-[#34D399]/25'
-                  : 'bg-white/6 text-[#9EA6B5] border-white/10'
-              }`}
-            >
-              {layout.hasDimensions && layout.widthM && layout.lengthM
-                ? `Sơ đồ có kích thước thật (${layout.widthM}m × ${layout.lengthM}m)`
-                : 'Sơ đồ minh họa (chưa có kích thước)'}
-            </span>
+            ) : (
+              onOpenCkeySettings && (
+                <button
+                  type="button"
+                  onClick={onOpenCkeySettings}
+                  className="text-[11px] text-[#9EA6B5] hover:text-[#FFB55C]"
+                >
+                  Cấu hình CKEY →
+                </button>
+              )
+            )}
           </div>
 
-          {/* Interactive SVG Top-Down Room */}
-          <div className="rounded-xl bg-[#101216] border border-white/10 p-2 select-none">
+          {/* Crisp Bold Headline + Concise Reason */}
+          <div className="space-y-1.5">
+            <h3
+              className="text-xl font-bold tracking-tight text-[#F5F2EB]"
+              style={{ fontFamily: 'var(--font-display)' }}
+            >
+              {headline}
+            </h3>
+            <p className="text-xs text-[#C4CAD6] leading-relaxed">
+              {activeAdvice.instructionVi}
+            </p>
+            <p className="text-[11px] text-[#8D96A5] leading-relaxed">
+              {activeAdvice.reasonVi}
+            </p>
+          </div>
+
+          {/* Synced 2D Architectural Blueprint Floorplan SVG (matches refs/03-room.png right sidebar!) */}
+          <div className="rounded-xl bg-[#111317] border border-white/12 p-2.5 select-none">
             <svg
               ref={svgRef}
               viewBox={`0 0 ${W} ${H}`}
-              className="w-full h-[190px] touch-none"
+              className="w-full h-[168px] touch-none"
               onPointerMove={handleSvgPointerMove}
               onPointerUp={() => setDraggingNode(null)}
               onPointerLeave={() => setDraggingNode(null)}
               role="img"
-              aria-label="Sơ đồ vị trí loa Sony, Bose và chỗ ngồi nhìn từ trên xuống"
+              aria-label="Mặt bằng bố trí loa đồng bộ với phòng 3D"
             >
               <defs>
                 <marker
-                  id="syncbeat-arrow"
+                  id="syncbeat-bp-arrow"
                   viewBox="0 0 10 10"
                   refX="8"
                   refY="5"
@@ -417,22 +434,13 @@ export function PlacementAdvicePanel({
                 </marker>
               </defs>
 
-              {/* Room Walls */}
-              <rect
-                x="10"
-                y="10"
-                width={W - 20}
-                height={H - 20}
-                rx="10"
-                fill="#141820"
-                stroke="rgba(255,255,255,0.16)"
-                strokeWidth="1.5"
-              />
-              <text x={W / 2} y="24" textAnchor="middle" fill="#6F7785" fontSize="9">
-                Tường trước
-              </text>
+              {/* Architectural Room Wall Outline */}
+              <rect x="10" y="10" width={W - 20} height={H - 20} rx="4" fill="none" stroke="rgba(245,242,235,0.42)" strokeWidth="1.4" />
+              {/* Subtle TV Credenza + Rug + Sofa Architectural Outlines */}
+              <rect x="66" y="22" width="160" height="22" rx="2" fill="rgba(255,255,255,0.03)" stroke="rgba(245,242,235,0.18)" strokeWidth="1" />
+              <rect x="52" y="64" width="176" height="72" rx="2" fill="rgba(255,255,255,0.03)" />
 
-              {/* Ghost target + arrow ONLY when real dimensions confirmed & action is try_move */}
+              {/* Shared Displacement Vector + Dimension Callout (only when real dimensions confirmed!) */}
               {ghostArrow && (
                 <g data-testid="placement-ghost-arrow">
                   <line
@@ -441,32 +449,37 @@ export function PlacementAdvicePanel({
                     x2={px(ghostArrow.to.x)}
                     y2={py(ghostArrow.to.y)}
                     stroke="#FFB55C"
-                    strokeWidth="2"
-                    strokeDasharray="4 3"
-                    markerEnd="url(#syncbeat-arrow)"
+                    strokeWidth="1.8"
+                    markerEnd="url(#syncbeat-bp-arrow)"
                   />
-                  <circle
-                    cx={px(ghostArrow.to.x)}
-                    cy={py(ghostArrow.to.y)}
-                    r="13"
+                  <rect
+                    x={px(ghostArrow.to.x) - 8}
+                    y={py(ghostArrow.to.y) - 11}
+                    width="16"
+                    height="22"
+                    rx="5"
                     fill="#FFB55C"
                     fillOpacity="0.14"
                     stroke="#FFB55C"
-                    strokeDasharray="3 3"
+                    strokeWidth="1.2"
+                    strokeDasharray="3 2"
                   />
-                  <text
-                    x={px(ghostArrow.to.x)}
-                    y={py(ghostArrow.to.y) + 23}
-                    textAnchor="middle"
-                    fill="#FFB55C"
-                    fontSize="9"
-                  >
-                    Vị trí thử
-                  </text>
+                  {ghostArrow.distanceLabel && (
+                    <text
+                      x={(px(ghostArrow.from.x) + px(ghostArrow.to.x)) / 2}
+                      y={Math.min(py(ghostArrow.from.y), py(ghostArrow.to.y)) - 14}
+                      textAnchor="middle"
+                      fill="#FFB55C"
+                      fontSize="10"
+                      fontWeight="600"
+                    >
+                      {ghostArrow.distanceLabel}
+                    </text>
+                  )}
                 </g>
               )}
 
-              {/* Sony (standing) */}
+              {/* Sony (standing capsule) */}
               <g
                 transform={`translate(${px(layout.sony.x)}, ${py(layout.sony.y)})`}
                 className="cursor-grab active:cursor-grabbing"
@@ -475,13 +488,10 @@ export function PlacementAdvicePanel({
                   setDraggingNode('sony');
                 }}
               >
-                <rect x="-11" y="-15" width="22" height="30" rx="5" fill="#1F2937" stroke="#34D399" strokeWidth="2" />
-                <text x="0" y="27" textAnchor="middle" fill="#F5F2EB" fontSize="10" fontWeight="600">
-                  {nameA.slice(0, 14)}
-                </text>
+                <rect x="-7" y="-11" width="14" height="22" rx="5" fill="#181B21" stroke="#F5F2EB" strokeWidth="1.6" />
               </g>
 
-              {/* Bose (horizontal) */}
+              {/* Bose (horizontal capsule) */}
               <g
                 transform={`translate(${px(layout.bose.x)}, ${py(layout.bose.y)})`}
                 className="cursor-grab active:cursor-grabbing"
@@ -490,13 +500,10 @@ export function PlacementAdvicePanel({
                   setDraggingNode('bose');
                 }}
               >
-                <rect x="-16" y="-9" width="32" height="18" rx="6" fill="#1F2937" stroke="#93C5FD" strokeWidth="2" />
-                <text x="0" y="22" textAnchor="middle" fill="#F5F2EB" fontSize="10" fontWeight="600">
-                  {nameB.slice(0, 14)}
-                </text>
+                <rect x="-12" y="-6" width="24" height="12" rx="5" fill="#181B21" stroke="#F5F2EB" strokeWidth="1.6" />
               </g>
 
-              {/* Listening Seat */}
+              {/* Sofa + Listening Seat Reticle */}
               <g
                 transform={`translate(${px(layout.seat.x)}, ${py(layout.seat.y)})`}
                 className="cursor-grab active:cursor-grabbing"
@@ -505,162 +512,111 @@ export function PlacementAdvicePanel({
                   setDraggingNode('seat');
                 }}
               >
-                <circle cx="0" cy="0" r="13" fill="#FFB55C" fillOpacity="0.2" stroke="#FFB55C" strokeWidth="2" />
-                <text x="0" y="3.5" textAnchor="middle" fill="#FFB55C" fontSize="9" fontWeight="700">
-                  Ghế
-                </text>
+                <rect x="-46" y="-8" width="92" height="28" rx="4" fill="rgba(255,255,255,0.04)" stroke="rgba(245,242,235,0.28)" strokeWidth="1" />
+                <circle cx="0" cy="-6" r="4.5" fill="#F5F2EB" />
+                <circle cx="0" cy="-6" r="9" fill="none" stroke="rgba(245,242,235,0.35)" strokeWidth="1" />
               </g>
             </svg>
           </div>
 
-          {/* Room Dimensions & Honest Checkboxes */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-            <label className="flex items-center gap-2 rounded-xl bg-[#101216] border border-white/8 px-3 py-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={layout.sonyNearCorner}
-                onChange={(e) => setLayout((p) => ({ ...p, sonyNearCorner: e.target.checked }))}
-                className="accent-[#FFB55C]"
-              />
-              <span>Sony đang đặt sát góc tường</span>
-            </label>
-            <label className="flex items-center gap-2 rounded-xl bg-[#101216] border border-white/8 px-3 py-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={layout.boseObstructed}
-                onChange={(e) => setLayout((p) => ({ ...p, boseObstructed: e.target.checked }))}
-                className="accent-[#FFB55C]"
-              />
-              <span>Bose đang có vật che gần mặt lưới</span>
-            </label>
-          </div>
+          {aiError && (
+            <p className="text-[11px] text-[#FBBF24] bg-[#FBBF24]/10 border border-[#FBBF24]/25 rounded-lg px-2.5 py-1.5">
+              {aiError}
+            </p>
+          )}
 
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <label className="inline-flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={layout.hasDimensions}
-                onChange={(e) =>
-                  setLayout((p) => ({
-                    ...p,
-                    hasDimensions: e.target.checked,
-                    widthM: e.target.checked ? (p.widthM ?? 3.5) : null,
-                    lengthM: e.target.checked ? (p.lengthM ?? 4.5) : null,
-                  }))
-                }
-                className="accent-[#FFB55C]"
-              />
-              <span className="text-[#D4D9E2]">Tôi biết kích thước phòng (để hiện mũi tên dịch loa)</span>
-            </label>
-            {layout.hasDimensions && (
-              <div className="flex items-center gap-2">
-                <input
-                  type="number"
-                  min={1.5}
-                  max={15}
-                  step={0.1}
-                  value={layout.widthM ?? ''}
-                  onChange={(e) =>
-                    setLayout((p) => ({ ...p, widthM: e.target.value ? Number(e.target.value) : null }))
-                  }
-                  placeholder="Rộng (m)"
-                  aria-label="Chiều rộng phòng (mét)"
-                  className="w-20 rounded-lg bg-[#101216] border border-white/12 px-2 py-1 text-xs font-mono"
-                />
-                <span className="text-[#8D96A5]">×</span>
-                <input
-                  type="number"
-                  min={1.5}
-                  max={20}
-                  step={0.1}
-                  value={layout.lengthM ?? ''}
-                  onChange={(e) =>
-                    setLayout((p) => ({ ...p, lengthM: e.target.value ? Number(e.target.value) : null }))
-                  }
-                  placeholder="Dài (m)"
-                  aria-label="Chiều dài phòng (mét)"
-                  className="w-20 rounded-lg bg-[#101216] border border-white/12 px-2 py-1 text-xs font-mono"
-                />
-                <span className="text-[#8D96A5]">m</span>
-              </div>
-            )}
-          </div>
-
-          {/* Optional Room Photo Upload (ONLY if CKEY model explicitly confirmed vision-capable) */}
-          <div className="rounded-xl bg-[#101216] border border-white/8 p-3 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#D4D9E2]">
+          {/* Optional Vision Room Photo Toggle */}
+          {visionVerified && (
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => setShowOptions((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-[11px] text-[#9EA6B5] hover:text-[#F5F2EB]"
+              >
                 <Camera className="w-3.5 h-3.5 text-[#FFB55C]" />
-                Ảnh căn phòng (tùy chọn)
-              </span>
-              {!visionVerified && (
-                <span className="text-[11px] text-[#8D96A5]">
-                  {ckeyStatus?.configured
-                    ? 'Model hiện tại chỉ hỗ trợ văn bản — đang dùng số đo & sơ đồ'
-                    : 'Chỉ khả dụng khi kết nối model CKEY có vision'}
-                </span>
-              )}
-            </div>
+                Gửi thêm ảnh phòng đã xóa EXIF (tùy chọn)
+                {showOptions ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+              </button>
 
-            {visionVerified && (
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/8 hover:bg-white/14 text-xs cursor-pointer">
-                    <Camera className="w-3.5 h-3.5" />
-                    Chọn ảnh phòng (tự xóa EXIF)
-                    <input
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp"
-                      className="hidden"
-                      onChange={(e) => void handlePhotoSelect(e.target.files?.[0] ?? null)}
-                    />
-                  </label>
+              {showOptions && (
+                <div className="mt-2 rounded-xl bg-[#101216] border border-white/8 p-2.5 space-y-2 text-xs">
+                  <div className="flex items-center gap-2">
+                    <label className="px-2.5 py-1 rounded-lg bg-white/8 hover:bg-white/14 cursor-pointer text-[11px]">
+                      Chọn ảnh phòng
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="hidden"
+                        onChange={(e) => void handlePhotoSelect(e.target.files?.[0] ?? null)}
+                      />
+                    </label>
+                    {photoDataUrl && (
+                      <button
+                        type="button"
+                        onClick={() => { setPhotoDataUrl(null); setPhotoConsent(false); }}
+                        className="inline-flex items-center gap-1 text-[11px] text-red-300"
+                      >
+                        <Trash2 className="w-3 h-3" /> Gỡ ảnh
+                      </button>
+                    )}
+                  </div>
+                  {photoError && <p className="text-[11px] text-red-300">{photoError}</p>}
                   {photoDataUrl && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPhotoDataUrl(null);
-                        setPhotoConsent(false);
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-500/15 text-red-300 text-xs"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                      Gỡ ảnh
-                    </button>
+                    <>
+                      <img src={photoDataUrl} alt="Ảnh phòng đã xóa EXIF" className="max-h-24 rounded-lg object-cover" />
+                      <p className="text-[10px] text-[#FBBF24] flex items-start gap-1.5">
+                        <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        Đã xóa toàn bộ EXIF/GPS. Kiểm tra tránh có người trong ảnh.
+                      </p>
+                      <label className="flex items-center gap-1.5 text-[11px] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={photoConsent}
+                          onChange={(e) => setPhotoConsent(e.target.checked)}
+                          className="accent-[#FFB55C]"
+                        />
+                        <span>Đồng ý gửi ảnh tới CKEY</span>
+                      </label>
+                    </>
                   )}
                 </div>
+              )}
+            </div>
+          )}
+        </div>
 
-                {photoError && <p className="text-[11px] text-red-300">{photoError}</p>}
-
-                {photoDataUrl && (
-                  <div className="space-y-2">
-                    <img
-                      src={photoDataUrl}
-                      alt="Ảnh xem trước căn phòng đã xóa EXIF"
-                      className="max-h-36 rounded-lg border border-white/10 object-cover"
-                    />
-                    <div className="flex items-start gap-2 text-[11px] text-[#FBBF24]">
-                      <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
-                      <span>
-                        Ảnh đã được nén lại và xóa toàn bộ dữ liệu EXIF/GPS. Hãy đảm bảo không có người hoặc thông tin nhạy cảm trong ảnh trước khi gửi.
-                      </span>
-                    </div>
-                    <label className="flex items-center gap-2 text-xs cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={photoConsent}
-                        onChange={(e) => setPhotoConsent(e.target.checked)}
-                        className="accent-[#FFB55C]"
-                      />
-                      <span>Tôi đồng ý gửi ảnh này tới CKEY để tư vấn bố trí loa</span>
-                    </label>
-                  </div>
-                )}
-              </div>
+        {/* Primary Warm Amber CTA ("Đo lại") + Secondary Actions matching refs/03-room.png */}
+        <div className="space-y-2 pt-2">
+          <button
+            type="button"
+            onClick={() => onTryMoveAndRemeasure(activeAdvice)}
+            className="w-full min-h-[44px] rounded-xl bg-gradient-to-b from-[#FFC06B] to-[#F59B38] hover:brightness-105 text-[#101216] text-sm font-bold shadow-md transition-all"
+          >
+            Đo lại
+          </button>
+          <div className="flex items-center justify-center gap-4 text-xs">
+            <button
+              type="button"
+              onClick={() => {
+                setDismissedMove(false);
+                onKeepCurrent?.();
+              }}
+              className="py-1.5 text-[#D4D9E2] hover:text-white transition-colors"
+            >
+              Giữ nguyên
+            </button>
+            {activeAdvice.action !== 'keep' && !dismissedMove && (
+              <button
+                type="button"
+                onClick={() => setDismissedMove(true)}
+                className="py-1.5 text-[#8D96A5] hover:text-[#F5F2EB] transition-colors"
+              >
+                Không tiện di chuyển
+              </button>
             )}
           </div>
         </div>
-      )}
+      </div>
     </div>
   );
 }

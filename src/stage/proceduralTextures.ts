@@ -6,6 +6,8 @@ export interface ProceduralTexturePack {
   leatherBump: THREE.CanvasTexture;
   marshallGrille: THREE.CanvasTexture;
   walnutAlbedo: THREE.CanvasTexture;
+  woodSlatAlbedo: THREE.CanvasTexture;
+  floorAlbedo: THREE.CanvasTexture;
   floorRoughness: THREE.CanvasTexture;
   floorBump: THREE.CanvasTexture;
   contactShadow: THREE.CanvasTexture;
@@ -113,31 +115,70 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   }
   const walnutAlbedo = configureTexture(wC, maxAnisotropy, true, 1, 1);
 
-  // 5. Architectural studio floor roughness & subtle slab seam bump
-  const [frC, frCtx] = makeCanvas(256, 256);
-  frCtx.fillStyle = '#525252';
-  frCtx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 320; i++) {
-    const x = rand() * 256;
-    const y = rand() * 256;
-    const w = 12 + rand() * 48;
-    const v = 58 + Math.floor(rand() * 46);
-    frCtx.fillStyle = `rgba(${v},${v},${v},0.35)`;
-    frCtx.fillRect(x, y, w, 2 + rand() * 6);
+  // 4b. Warm vertical walnut wood slats texture (matching refs/01-stage.png & refs/03-room.png)
+  const [slC, slCtx] = makeCanvas(128, 512);
+  slCtx.fillStyle = '#5c3b22';
+  slCtx.fillRect(0, 0, 128, 512);
+  for (let i = 0; i < 64; i++) {
+    const x = i * 2;
+    const wave = Math.sin(i * 0.35) * 14 + rand() * 16;
+    const r = Math.min(255, Math.max(40, Math.round(108 + wave)));
+    const g = Math.min(255, Math.max(24, Math.round(68 + wave * 0.68)));
+    const b = Math.min(255, Math.max(12, Math.round(38 + wave * 0.42)));
+    slCtx.fillStyle = `rgb(${r},${g},${b})`;
+    slCtx.fillRect(x, 0, 2, 512);
   }
-  frCtx.strokeStyle = '#909090';
-  frCtx.lineWidth = 2;
-  frCtx.strokeRect(1, 1, 254, 254);
+  const woodSlatAlbedo = configureTexture(slC, maxAnisotropy, true, 1, 2);
+
+  // 5. Architectural studio dark slate/concrete mottled floor (albedo + roughness + bump)
+  const [faC, faCtx] = makeCanvas(256, 256);
+  faCtx.fillStyle = '#1b1a19';
+  faCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 420; i++) {
+    const cx = rand() * 256;
+    const cy = rand() * 256;
+    const rad = 10 + rand() * 34;
+    const v = 22 + Math.floor(rand() * 20);
+    const g = faCtx.createRadialGradient(cx, cy, 1, cx, cy, rad);
+    g.addColorStop(0, `rgba(${v + 4},${v + 2},${v},0.16)`);
+    g.addColorStop(1, 'rgba(20,19,18,0)');
+    faCtx.fillStyle = g;
+    faCtx.beginPath();
+    faCtx.arc(cx, cy, rad, 0, Math.PI * 2);
+    faCtx.fill();
+  }
+  const floorAlbedo = configureTexture(faC, maxAnisotropy, true, 6, 6);
+
+  const [frC, frCtx] = makeCanvas(256, 256);
+  frCtx.fillStyle = '#686868';
+  frCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 380; i++) {
+    const cx = rand() * 256;
+    const cy = rand() * 256;
+    const rad = 8 + rand() * 32;
+    const v = 54 + Math.floor(rand() * 78);
+    const g = frCtx.createRadialGradient(cx, cy, 1, cx, cy, rad);
+    g.addColorStop(0, `rgba(${v},${v},${v},0.35)`);
+    g.addColorStop(1, 'rgba(95,95,95,0)');
+    frCtx.fillStyle = g;
+    frCtx.beginPath();
+    frCtx.arc(cx, cy, rad, 0, Math.PI * 2);
+    frCtx.fill();
+  }
 
   const [fbC, fbCtx] = makeCanvas(256, 256);
   fbCtx.fillStyle = '#808080';
   fbCtx.fillRect(0, 0, 256, 256);
-  fbCtx.strokeStyle = '#383838';
-  fbCtx.lineWidth = 3;
-  fbCtx.strokeRect(1.5, 1.5, 253, 253);
+  for (let i = 0; i < 240; i++) {
+    const cx = rand() * 256;
+    const cy = rand() * 256;
+    const v = 108 + Math.floor(rand() * 38);
+    fbCtx.fillStyle = `rgba(${v},${v},${v},0.22)`;
+    fbCtx.fillRect(cx, cy, 6 + rand() * 18, 4 + rand() * 12);
+  }
 
-  const floorRoughness = configureTexture(frC, maxAnisotropy, false, 10, 10);
-  const floorBump = configureTexture(fbC, maxAnisotropy, false, 10, 10);
+  const floorRoughness = configureTexture(frC, maxAnisotropy, false, 6, 6);
+  const floorBump = configureTexture(fbC, maxAnisotropy, false, 6, 6);
 
   // 6. Soft radial contact shadow disc
   const [csC, csCtx] = makeCanvas(128, 128);
@@ -157,6 +198,8 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     leatherBump,
     marshallGrille,
     walnutAlbedo,
+    woodSlatAlbedo,
+    floorAlbedo,
     floorRoughness,
     floorBump,
     contactShadow,
@@ -166,6 +209,8 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       leatherBump.dispose();
       marshallGrille.dispose();
       walnutAlbedo.dispose();
+      woodSlatAlbedo.dispose();
+      floorAlbedo.dispose();
       floorRoughness.dispose();
       floorBump.dispose();
       contactShadow.dispose();

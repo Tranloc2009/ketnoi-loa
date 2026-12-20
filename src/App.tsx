@@ -11,6 +11,7 @@ import {
   AudioWaveform,
   ChevronDown,
   ChevronUp,
+  Compass,
   ExternalLink,
   ListMusic,
   Pause,
@@ -19,6 +20,7 @@ import {
   Radio,
   Repeat,
   Repeat1,
+  ScanLine,
   Settings,
   Shuffle,
   SkipBack,
@@ -114,7 +116,7 @@ import {
   type EqPresetDefinition,
   type ParametricEqConfig,
 } from './audio/parametricEq';
-import { AudioStage3D } from './stage/AudioStage3D';
+import { AudioStage3D, type StagePerfMetrics } from './stage/AudioStage3D';
 import { AddSpeakerModal } from './components/AddSpeakerModal';
 import { SpeakerInspector } from './components/SpeakerInspector';
 import { SyncModal } from './components/SyncModal';
@@ -337,6 +339,7 @@ export default function App() {
   // Native DPAPI CKEY state (key NEVER touches browser!)
   const [ckeyStatus, setCkeyStatus] = useState<NativeCkeyStatus | null>(null);
   const [ckeyModels, setCkeyModels] = useState<NativeCkeyModelInfo[]>([]);
+  const [stagePerf, setStagePerf] = useState<StagePerfMetrics | null>(null);
   const preCalPlaybackRef = useRef<{ mode: 'flac' | 'youtube'; wasPlaying: boolean; positionSec: number } | null>(null);
 
   const [nativeStatus, setNativeStatus] = useState<NativeEngineStatus>({
@@ -1547,6 +1550,12 @@ export default function App() {
   }, [prepareNativePlayback, showToast]);
 
   const openRoomCalibration = (view: 'calibrate' | 'results' | 'placement' = 'calibrate') => {
+    if (view === 'placement' && speakers.length >= 2) {
+      setPresetPopoverOpen(false);
+      setRoomCalView('placement');
+      setRoomCalOpen(true);
+      return;
+    }
     if (!nativeStatus.connected) {
       showToast('Chưa kết nối Windows Native Engine. Mở bản Windows v3.1 hoặc vào Cài đặt để kiểm tra.');
       return;
@@ -1751,20 +1760,25 @@ export default function App() {
           measuringPaused={measuringPaused}
           sampleAudio={sampleAudio}
           onSelectSpeaker={setSelectedSpeakerId}
+          onUpdateSpeakerVolume={(sid, vol, mutedFlag) =>
+            handleUpdateSpeaker(sid, { volume: vol, ...(mutedFlag !== undefined ? { muted: mutedFlag } : {}) })
+          }
+          onPerfMetrics={setStagePerf}
         />
       </div>
 
-      {/* Luxury Minimalist Top Bar: SYNCBEAT 3.1 | Room & Truthful Status | Primary Amber CTA | Gear */}
-      <header className="absolute top-0 left-0 right-0 z-20 flex items-center justify-between gap-3 px-4 sm:px-7 py-3.5 pointer-events-none">
-        <div className="pointer-events-auto flex items-center gap-2.5 min-w-0">
+      {/* Luxury Minimalist Top Bar matching refs/01-stage.png */}
+      <header className="absolute top-0 left-0 right-0 z-20 flex items-center justify-between gap-3 px-5 sm:px-8 py-3 bg-[#0C0E11]/88 border-b border-white/6">
+        <div className="flex items-center gap-2.5 min-w-0">
           <h1
-            className={`text-base sm:text-lg font-bold tracking-tight whitespace-nowrap shrink-0 ${topTextClass}`}
+            className={`text-base sm:text-lg font-bold tracking-[0.06em] whitespace-nowrap shrink-0 ${topTextClass}`}
             style={{ fontFamily: 'var(--font-display)' }}
           >
-            SYNCBEAT <span className="text-[#FFB55C] font-mono text-xs sm:text-sm">3.1</span>
+            SYNCBEAT <span className="text-[#FFB55C]">3D</span>
           </h1>
+          <span className="hidden lg:inline-block text-[10px] font-mono text-[#7E8796]">v3.1</span>
           {roomProfile && (
-            <span className="hidden md:inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] bg-[#1A1E24]/90 text-[#F5F2EB]/90 border border-white/10 truncate max-w-[160px]">
+            <span className="hidden md:inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] bg-[#1A1E24] text-[#F5F2EB]/90 border border-white/10 truncate max-w-[150px]">
               {roomProfile.roomName}
             </span>
           )}
@@ -1772,7 +1786,7 @@ export default function App() {
 
         <div
           className={`hidden sm:flex items-center gap-2 text-xs font-medium whitespace-nowrap truncate ${
-            disconnectedSpeakers.length > 0 ? 'text-red-300' : topMutedClass
+            disconnectedSpeakers.length > 0 ? 'text-red-300' : 'text-[#E8E5DE]'
           }`}
           aria-live="polite"
         >
@@ -1780,7 +1794,7 @@ export default function App() {
             className={`w-2 h-2 rounded-full shrink-0 ${
               disconnectedSpeakers.length > 0
                 ? 'bg-red-400'
-                : streamingSpeakerCount > 0
+                : streamingSpeakerCount > 0 || speakers.length > 0
                   ? 'bg-[#34D399]'
                   : 'bg-[#FFB55C]/70'
             }`}
@@ -1788,13 +1802,14 @@ export default function App() {
           <span className="truncate">{statusLine}</span>
         </div>
 
-        <div className="pointer-events-auto flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0">
           <button
             type="button"
             onClick={() => openRoomCalibration('calibrate')}
             data-testid="primary-calibrate-btn"
-            className="min-h-[40px] rounded-xl px-3.5 sm:px-4 py-2 text-xs font-bold bg-[#FFB55C] hover:bg-[#FFC47A] text-[#101216] transition-colors whitespace-nowrap shadow-sm"
+            className="inline-flex items-center gap-2 min-h-[38px] rounded-full px-4 py-1.5 text-xs font-semibold border border-[#FFB55C]/85 bg-[#FFB55C]/10 hover:bg-[#FFB55C] text-[#FFB55C] hover:text-[#101216] transition-colors whitespace-nowrap"
           >
+            <ScanLine className="w-3.5 h-3.5 shrink-0" />
             <span className="hidden sm:inline">Cân loa bằng iPhone</span>
             <span className="sm:hidden">Cân loa iPhone</span>
           </button>
@@ -1805,11 +1820,7 @@ export default function App() {
               setSettingsOpen(true);
             }}
             aria-label="Mở cài đặt"
-            className={`w-10 h-10 rounded-xl flex items-center justify-center transition-colors shrink-0 ${
-              isLightTheme
-                ? 'bg-black/6 hover:bg-black/12 text-[#14171D]'
-                : 'bg-[#1A1E24]/90 hover:bg-white/14 text-[#F5F2EB] border border-white/10'
-            }`}
+            className="w-9 h-9 rounded-full flex items-center justify-center text-[#D4D9E2] hover:text-white hover:bg-white/10 transition-colors shrink-0"
           >
             <Settings className="w-4 h-4" />
           </button>
@@ -1838,20 +1849,46 @@ export default function App() {
         </div>
       )}
 
+      {/* Explicit Preview 3D Notice Banner when Demo speakers are active (never fakes real connection!) */}
+      {speakers.some((s) => s.isDemo) && (
+        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-20 px-3.5 py-1.5 rounded-full bg-[#1A1E24]/95 border border-[#FFB55C]/35 text-[11px] text-[#F5F2EB] flex items-center gap-2.5 shadow-lg max-w-[92vw]">
+          <span className="w-2 h-2 rounded-full bg-[#FFB55C] shrink-0" />
+          <span className="truncate">
+            <strong>Chế độ xem trước 3D</strong> — mô hình Sony &amp; Bose minh họa (chưa kết nối loa vật lý)
+          </span>
+          <button
+            type="button"
+            onClick={() => setAddSpeakerOpen(true)}
+            className="text-[#FFB55C] font-semibold hover:underline whitespace-nowrap"
+          >
+            Thêm loa thật
+          </button>
+        </div>
+      )}
+
       {/* Empty Stage Minimal CTA (disappears once >= 1 speaker is added) */}
       {speakers.length === 0 && (
         <div className="absolute inset-x-0 bottom-[188px] sm:bottom-[178px] z-10 flex flex-col items-center justify-center px-4 pointer-events-none">
           <p className={`text-xs sm:text-sm mb-3 text-center ${topMutedClass}`}>
-            Mở YouTube hoặc import FLAC, sau đó thêm những chiếc loa bạn muốn đồng bộ.
+            Mở YouTube hoặc thư viện FLAC, sau đó thêm loa thật hoặc bật chế độ xem trước 3D Sony &amp; Bose.
           </p>
-          <button
-            type="button"
-            onClick={() => setAddSpeakerOpen(true)}
-            className="pointer-events-auto inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold bg-[#E89A3C] text-[#0B0D10] hover:bg-[#F0A94F] shadow-lg transition-transform active:scale-[0.98] whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4" />
-            Thêm loa để bắt đầu
-          </button>
+          <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setAddSpeakerOpen(true)}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold bg-[#FFB55C] text-[#101216] hover:bg-[#FFC47A] shadow-lg transition-transform active:scale-[0.98] whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" />
+              Thêm loa để bắt đầu
+            </button>
+            <button
+              type="button"
+              onClick={handleAddDemoSet}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-[#1A1E24]/92 border border-white/15 text-[#F5F2EB] hover:bg-white/12 shadow-lg whitespace-nowrap"
+            >
+              Xem trước 3D (Sony &amp; Bose)
+            </button>
+          </div>
         </div>
       )}
 
@@ -2021,25 +2058,15 @@ export default function App() {
           </div>
         )}
 
-        {/* Collapse Toggle + Clean Speaker Cards (technical ppm/buffer kept in Settings -> Nâng cao) */}
+        {/* Collapse Toggle + Offline-only Reconnect Chips (normal speaker volume lives cleanly on 3D leader callouts!) */}
         <div className="flex items-end justify-between gap-2 mb-1.5 px-1">
           <div className="flex items-center gap-2 overflow-x-auto no-scrollbar min-w-0">
-            {speakers.map((sp) => {
-              const nb = nativeDiagnostics?.branches.find((b) => b.endpointId === sp.endpointId);
-              const bassRole = nb?.bassRole ?? (roomProfile && !roomProfile.layerBypass.bass && !roomProfile.bassPlan.bypass
-                ? (roomProfile.bassPlan.bassOwnerEndpointId === sp.endpointId ? 'owner' : 'cut')
-                : null);
-              const offline = sp.status === 'DISCONNECTED' || sp.status === 'ERROR';
-              return (
+            {speakers
+              .filter((sp) => sp.status === 'DISCONNECTED' || sp.status === 'ERROR')
+              .map((sp) => (
                 <div
                   key={sp.id}
-                  className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border transition-colors shrink-0 ${
-                    selectedSpeakerId === sp.id
-                      ? 'bg-[#FFB55C]/18 border-[#FFB55C] text-white'
-                      : isLightTheme
-                        ? 'bg-[#F8F9FB]/95 text-[#14171D] border-black/10'
-                        : 'bg-[#1A1E24]/92 text-[#F5F2EB] border-white/10'
-                  }`}
+                  className="flex items-center gap-2 px-3 py-1.5 rounded-xl border bg-[#1A1E24]/92 text-[#F5F2EB] border-red-400/35 shrink-0"
                 >
                   <button
                     type="button"
@@ -2047,24 +2074,11 @@ export default function App() {
                     className="text-left min-w-0"
                   >
                     <span className="text-xs font-semibold block max-w-[150px] truncate">
-                      {(sp.customName || sp.name).replace(' (Demo)', '')}
-                      {sp.muted ? ' (Tắt)' : ''}
+                      {(sp.customName || sp.name).replace(' (Demo)', '').replace(' (Xem trước 3D)', '')}
                     </span>
-                    <span className="flex items-center gap-1.5 text-[10px] opacity-80 whitespace-nowrap">
-                      {offline ? (
-                        <span className="text-red-400">Mất kết nối</span>
-                      ) : bassRole === 'owner' ? (
-                        <span className="text-[#34D399]">Giữ bass</span>
-                      ) : bassRole === 'cut' ? (
-                        <span className="text-[#93C5FD]">Trung / cao</span>
-                      ) : bassRole === 'fallback' ? (
-                        <span className="text-[#FBBF24]">Toàn dải tự động</span>
-                      ) : (
-                        <span>{Math.round(sp.volume * 100)}%</span>
-                      )}
-                    </span>
+                    <span className="text-[10px] text-red-400">Mất kết nối</span>
                   </button>
-                  {offline && sp.sourceNamespace === 'win' && nativeStatus.connected && (
+                  {sp.sourceNamespace === 'win' && nativeStatus.connected && (
                     <button
                       type="button"
                       onClick={() => void ensureNativeOutputs(sp.endpointId)}
@@ -2074,8 +2088,7 @@ export default function App() {
                     </button>
                   )}
                 </div>
-              );
-            })}
+              ))}
           </div>
 
           <button
@@ -2349,20 +2362,37 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleMainPlayToggle}
-                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl text-xs font-semibold bg-[#E89A3C] text-[#0B0D10] hover:bg-[#F0A94F] transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-full text-xs font-bold bg-[#F5F2EB] text-[#101216] hover:bg-white transition-colors whitespace-nowrap shrink-0 shadow"
               >
                 {isPlaying || captureState.active ? (
                   <>
-                    <Pause className="w-3.5 h-3.5" />
+                    <Pause className="w-3.5 h-3.5 fill-current" />
                     Dừng
                   </>
                 ) : (
                   <>
-                    <Play className="w-3.5 h-3.5" />
+                    <Play className="w-3.5 h-3.5 fill-current" />
                     Phát
                   </>
                 )}
               </button>
+
+              {speakers.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={() => openRoomCalibration('placement')}
+                  data-testid="open-room-3d-btn"
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    isLightTheme
+                      ? 'bg-black/7 hover:bg-black/13 text-[#14171D]'
+                      : 'bg-white/8 hover:bg-white/14 text-[#F5F2EB]'
+                  }`}
+                >
+                  <Compass className="w-3.5 h-3.5 text-[#FFB55C]" />
+                  <span className="hidden md:inline">Bố trí 3D</span>
+                  <span className="md:hidden">Phòng 3D</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -2428,6 +2458,11 @@ export default function App() {
                   if (masterMuted) setMasterMuted(false);
                 }}
                 aria-label="Thanh âm lượng tổng"
+                style={{
+                  background: `linear-gradient(to right, #FFB55C ${masterMuted ? 0 : Math.round(masterVolume * 100)}%, rgba(255,255,255,0.18) ${masterMuted ? 0 : Math.round(masterVolume * 100)}%)`,
+                  height: '4px',
+                  borderRadius: '9999px',
+                }}
                 className={`studio-slider flex-1 min-w-0 ${isLightTheme ? 'studio-slider-light' : ''}`}
               />
               <span className={`font-mono tabular-nums text-xs w-10 text-right shrink-0 ${topMutedClass}`}>
@@ -2465,11 +2500,11 @@ export default function App() {
         onAddDemoSet={handleAddDemoSet}
       />
 
-      {roomCalOpen && pair.length === 2 && (
+      {roomCalOpen && (pair.length === 2 || (roomCalView === 'placement' && speakers.length >= 2)) && (
         <OneScanCalibrationModal
           open={roomCalOpen}
           initialView={roomCalView}
-          pair={pair}
+          pair={pair.length === 2 ? pair : speakers.slice(0, 2)}
           nativeUrl={nativeStatus.url}
           diagnostics={nativeDiagnostics}
           existingProfile={roomProfile}
@@ -2595,6 +2630,7 @@ export default function App() {
         activeProfileId={activeProfileId}
         nativeStatus={nativeStatus}
         nativeDiagnostics={nativeDiagnostics}
+        stagePerf={stagePerf}
         runtimeBackend={runtimeBackend}
         outputFormat={outputFormat}
         speakerCount={speakers.length}
