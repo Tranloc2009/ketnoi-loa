@@ -338,6 +338,7 @@ export async function selectNativeSource(
         signalKind?: 'sine' | 'ear-click' | 'phone-delay' | 'phone-room-v3';
         endpointA?: string;
         endpointB?: string;
+        filterMode?: 'baseline' | 'verify';
       },
   baseUrl = DEFAULT_NATIVE_LOOPBACK_URL,
 ): Promise<{ ok: boolean; error?: string }> {
@@ -402,6 +403,106 @@ export async function resetNativeV3Dsp(
 ): Promise<boolean> {
   const res = await nativePost<{ ok: boolean }>('/api/dsp/v3/reset', {}, baseUrl);
   return Boolean(res?.ok);
+}
+
+// --- Native DPAPI CKEY AI Gateway (keys NEVER touch browser storage) ---
+
+export interface NativeCkeyStatus {
+  configured: boolean;
+  source: 'dpapi' | 'env' | 'none';
+  model: string;
+  autoAdviseEnabled: boolean;
+  callsToday: number;
+  dailyLimit: number;
+  baseUrl: string;
+  lastError: string | null;
+}
+
+export interface NativeCkeyModelInfo {
+  id: string;
+  supportsVision: boolean;
+}
+
+export interface NativePlacementAdvice {
+  action: 'keep' | 'try_move' | 'try_rotate' | 'ask_layout' | 'remeasure';
+  speaker: 'sony' | 'bose' | 'both' | 'none';
+  direction:
+    | 'away_from_corner'
+    | 'away_from_wall'
+    | 'closer_to_wall'
+    | 'forward_edge'
+    | 'toe_in'
+    | 'toe_out'
+    | 'widen'
+    | 'narrow'
+    | 'none';
+  trialCm: [number, number] | null;
+  evidence: string[];
+  reasonVi: string;
+  instructionVi: string;
+  verifyVi: string;
+  confidence: 'low' | 'medium' | 'high';
+  source: 'ckey' | 'ckey-cache' | 'local-fallback';
+  fallbackReason?: string | null;
+}
+
+export async function fetchCkeyStatus(
+  baseUrl = DEFAULT_NATIVE_LOOPBACK_URL,
+): Promise<NativeCkeyStatus | null> {
+  try {
+    const res = await fetch(`${baseUrl}/api/ckey/status`, {
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as NativeCkeyStatus;
+  } catch {
+    return null;
+  }
+}
+
+export async function configureCkey(
+  payload: {
+    apiKey?: string;
+    clearKey?: boolean;
+    model?: string;
+    autoAdviseEnabled?: boolean;
+    dailyLimit?: number;
+    testConnection?: boolean;
+  },
+  baseUrl = DEFAULT_NATIVE_LOOPBACK_URL,
+): Promise<{ ok: boolean; status?: NativeCkeyStatus; message?: string; error?: string } | null> {
+  return nativePost('/api/ckey/config', payload, baseUrl);
+}
+
+export async function fetchCkeyModels(
+  baseUrl = DEFAULT_NATIVE_LOOPBACK_URL,
+): Promise<{ ok: boolean; models: NativeCkeyModelInfo[]; error?: string }> {
+  if (!inMemoryNativeToken) {
+    await bootstrapNativeSession(baseUrl);
+  }
+  try {
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (inMemoryNativeToken) headers['X-SyncBeat-Token'] = inMemoryNativeToken;
+    const res = await fetch(`${baseUrl}/api/ckey/models`, { headers });
+    const data = (await res.json()) as { ok?: boolean; models?: NativeCkeyModelInfo[]; error?: string };
+    return { ok: Boolean(data.ok), models: data.models ?? [], error: data.error };
+  } catch {
+    return { ok: false, models: [], error: 'Không kết nối được Native Engine.' };
+  }
+}
+
+export async function requestCkeyPlacementAdvice(
+  payload: {
+    metrics: Record<string, unknown>;
+    layout?: Record<string, unknown> | null;
+    model?: string;
+    includePhoto?: boolean;
+    photoDataUrl?: string | null;
+    forceRefresh?: boolean;
+  },
+  baseUrl = DEFAULT_NATIVE_LOOPBACK_URL,
+): Promise<{ ok: boolean; advice?: NativePlacementAdvice; error?: string } | null> {
+  return nativePost('/api/ckey/advise', payload, baseUrl);
 }
 
 export async function controlNativePlayback(

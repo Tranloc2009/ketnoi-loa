@@ -23,9 +23,22 @@ import {
 } from './parametricEq';
 import { ISO_THIRD_OCTAVE_BANDS, type RoomReportV3 } from './v3SignalPlan';
 
-export type TargetCurveId = 'natural' | 'warm' | 'vocal';
+export type TargetCurveId = 'natural' | 'warm' | 'deep-bass' | 'vocal';
 export type BassModeId = 'full-range' | 'sony-bass' | 'custom';
 export type CalibrationVerification = 'unmeasured' | 'computed' | 'verified' | 'recheck';
+
+export interface VerificationOutcome {
+  accepted: boolean;
+  verified: boolean;
+  residualDelayMs: number;
+  residualLevelDiffDb: number;
+  beforeErrorDb: number;
+  afterErrorDb: number;
+  bassChangeDb: number;
+  clippingDetected: boolean;
+  reasonVi: string;
+  selectedProfile: RoomProfileV3;
+}
 
 export interface LevelTrimPlan {
   trimADb: number; // -9..0
@@ -156,6 +169,13 @@ export function computeTargetCurveDb(target: TargetCurveId, freqs: readonly numb
       if (f >= 4000) return -1.0;
       const t = (lf - Math.log10(120)) / (Math.log10(4000) - Math.log10(120));
       return round1(1.5 - 2.5 * t);
+    }
+    if (target === 'deep-bass') {
+      // Controlled deep-bass shelf (+2.2 dB @ 50-110 Hz, smoothly flat by 300 Hz; headroom-checked via preamp!)
+      if (f <= 110) return 2.2;
+      if (f >= 300) return 0;
+      const t = (lf - Math.log10(110)) / (Math.log10(300) - Math.log10(110));
+      return round1(2.2 * (1 - t));
     }
     if (target === 'vocal') {
       // Gentle mid-clarity emphasis around 1-3 kHz (+1.2 dB)
@@ -808,5 +828,132 @@ export function buildRoomCalibrationPlan(params: {
     },
     updatedAt: Date.now(),
     notes,
+  };
+}
+
+/**
+ * Evaluates a real Round-2 Verification measurement (captured through active new DSP layers)
+ * against the Baseline measurement and decides whether to commit as "verified" ("Đã cân tại chỗ ngồi")
+ * or automatically roll back to the safer previous configuration.
+ */
+export function evaluateVerificationAndSelectBest(params: {
+  candidate: RoomProfileV3;
+  verifiedReport: RoomReportV3;
+  previousProfile: RoomProfileV3 | null;
+  limiterHitsDelta?: number;
+}): VerificationOutcome {
+  const { candidate, verifiedReport, previousProfile, limiterHitsDelta = 0 } = params;
+  const bands = candidate.bandsHz;
+  const targetDb = computeTargetCurveDb(candidate.targetCurve, bands);
+
+  const anchorBefore = midBandAnchorDb(candidate.measuredSum, bands);
+  const anchorAfter = midBandAnchorDb(verifiedReport.magSum, bands);
+
+  const trustedIdxs = bands
+    .map((f, i) => (f >= 50 && f <= 4000 && (verifiedReport.snrSum[i] ?? 0) >= 15 ? i : -1))
+    .filter((i) => i >= 0);
+
+  const rmsErr = (mags: number[], anchor: number) => {
+    if (!trustedIdxs.length) return 0;
+    const sumSq = trustedIdxs.reduce((acc, i) => {
+      const e = (mags[i] - anchor) - targetDb[i];
+      return acc + e * e;
+    }, 0);
+    return round1(Math.sqrt(sumSq / trustedIdxs.length));
+  };
+
+  const beforeErrorDb = rmsErr(candidate.measuredSum, anchorBefore);
+  const afterErrorDb = rmsErr(verifiedReport.magSum, anchorAfter);
+
+  const bassIdxs = bands.map((f, i) => (f >= 50 && f <= 160 ? i : -1)).filter((i) => i >= 0);
+  const bassBefore = bassIdxs.length ? median(bassIdxs.map((i) => candidate.measuredSum[i] - anchorBefore)) : 0;
+  const bassAfter = bassIdxs.length ? median(bassIdxs.map((i) => verifiedReport.magSum[i] - anchorAfter)) : 0;
+  const bassChangeDb = round1(bassAfter - bassBefore);
+
+  // Check for true crossover dip around 80-200 Hz:
+  // Cutting an existing +6 dB room peak down toward target is desirable, NOT a crossover dip.
+  // A crossover dip is when the post-calibration response drops far BELOW target (-4.5 dB)
+  // AND actually got worse by at least 2 dB compared to baseline.
+  const xoverIdxs = bands.map((f, i) => (f >= 80 && f <= 200 ? i : -1)).filter((i) => i >= 0);
+  const worstXoverDip = xoverIdxs.reduce((worst, i) => {
+    const beforeRel = candidate.measuredSum[i] - anchorBefore;
+    const afterRel = verifiedReport.magSum[i] - anchorAfter;
+    const dropFromBefore = afterRel - beforeRel;
+    const deficitBelowTarget = afterRel - targetDb[i];
+    if (dropFromBefore < -2.0 && deficitBelowTarget < worst) {
+      return deficitBelowTarget;
+    }
+    return worst;
+  }, 0);
+
+  const residualDelayMs = Math.round(verifiedReport.delta);
+  const residualLevelDiffDb = round1(Math.abs(verifiedReport.relativeLevelDb));
+  const clippingDetected = verifiedReport.clipSamples > 0 || limiterHitsDelta > 24;
+
+  const delayOk = Math.abs(residualDelayMs) <= 5;
+  const levelOk = !verifiedReport.levelReliable || residualLevelDiffDb <= 2.2;
+  const xoverOk = worstXoverDip >= -4.5;
+  const spectrumNotWorse = afterErrorDb <= beforeErrorDb + 0.6;
+
+  if (clippingDetected) {
+    return {
+      accepted: false,
+      verified: false,
+      residualDelayMs,
+      residualLevelDiffDb,
+      beforeErrorDb,
+      afterErrorDb,
+      bassChangeDb,
+      clippingDetected: true,
+      reasonVi: 'Phát hiện nén limiter hoặc cắt đỉnh khi đo kiểm chứng — đã tự hoàn tác cấu hình an toàn.',
+      selectedProfile: previousProfile ?? { ...candidate, verification: 'recheck', remeasuredSum: verifiedReport.magSum },
+    };
+  }
+
+  if (!delayOk || !xoverOk || !spectrumNotWorse) {
+    const detail = !delayOk
+      ? `Độ trễ sau cân còn lệch ${residualDelayMs} ms (vượt ±5 ms)`
+      : !xoverOk
+        ? `Phát hiện hụt dải giao nhau (${round1(worstXoverDip)} dB so với đường mục tiêu)`
+        : `Đáp tuyến đo lại chưa cải thiện (${beforeErrorDb} → ${afterErrorDb} dB)`;
+    return {
+      accepted: false,
+      verified: false,
+      residualDelayMs,
+      residualLevelDiffDb,
+      beforeErrorDb,
+      afterErrorDb,
+      bassChangeDb,
+      clippingDetected: false,
+      reasonVi: `${detail} — giữ lại cấu hình trước đó để đảm bảo an toàn.`,
+      selectedProfile: previousProfile ?? { ...candidate, verification: 'recheck', remeasuredSum: verifiedReport.magSum },
+    };
+  }
+
+  // Accepted & acoustically verified through active DSP!
+  const verifiedProfile: RoomProfileV3 = {
+    ...candidate,
+    relativeDeltaMs: residualDelayMs,
+    remeasuredSum: verifiedReport.magSum,
+    verification: 'verified',
+    confidence: Math.round(Math.min(100, Math.max(candidate.confidence, verifiedReport.quality))),
+    updatedAt: Date.now(),
+    notes: [
+      ...candidate.notes,
+      `Đã kiểm chứng thực tế: lệch còn ${Math.abs(residualDelayMs)} ms · chênh mức ${residualLevelDiffDb} dB · sai số phổ ${beforeErrorDb} → ${afterErrorDb} dB.${levelOk ? '' : ' (Chênh mức hơi lớn, có thể chỉnh nhẹ volume vật lý.)'}`,
+    ],
+  };
+
+  return {
+    accepted: true,
+    verified: true,
+    residualDelayMs,
+    residualLevelDiffDb,
+    beforeErrorDb,
+    afterErrorDb,
+    bassChangeDb,
+    clippingDetected: false,
+    reasonVi: `Đã xác minh tại chỗ ngồi: lệch ${Math.abs(residualDelayMs)} ms, chênh mức ${residualLevelDiffDb} dB.`,
+    selectedProfile: verifiedProfile,
   };
 }

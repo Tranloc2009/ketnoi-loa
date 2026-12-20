@@ -21,6 +21,10 @@ export function roomProfileKey(endpointA: string, endpointB: string): string {
   return 'syncbeat:room:v3:' + makePairIdKey(endpointA, endpointB);
 }
 
+export function roomProfileRollbackKey(endpointA: string, endpointB: string): string {
+  return 'syncbeat:room:v3:prev:' + makePairIdKey(endpointA, endpointB);
+}
+
 export function legacyEarKey(endpointA: string, endpointB: string): string {
   return 'syncbeat:ear:v1:' + makePairIdKey(endpointA, endpointB);
 }
@@ -81,7 +85,27 @@ export function buildNativeV3DspPayload(profile: RoomProfileV3, revision = Date.
 
 export function saveRoomProfileV3(profile: RoomProfileV3, storage: Storage = window.localStorage): void {
   const key = roomProfileKey(profile.endpointA, profile.endpointB);
+  const prevKey = roomProfileRollbackKey(profile.endpointA, profile.endpointB);
+  const existing = storage.getItem(key);
+  if (existing) {
+    storage.setItem(prevKey, existing);
+  }
   storage.setItem(key, JSON.stringify({ ...profile, schemaVersion: 3 }));
+}
+
+export function loadPreviousRoomProfileV3(
+  endpointA: string,
+  endpointB: string,
+  storage: Storage = window.localStorage,
+): RoomProfileV3 | null {
+  try {
+    const raw = storage.getItem(roomProfileRollbackKey(endpointA, endpointB));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as RoomProfileV3;
+    return parsed && parsed.schemaVersion === 3 ? parsed : null;
+  } catch {
+    return null;
+  }
 }
 
 export interface LoadRoomProfileResult {
